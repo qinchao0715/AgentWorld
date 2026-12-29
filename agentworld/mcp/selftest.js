@@ -61,5 +61,37 @@ show('shell_exec: 白名单外命令', await client.callTool({
   arguments: { command: 'nmap 127.0.0.1' }
 }))
 
+// ---- 审批（硬约束 4）三级策略 ----
+const approvalTarget = '/home/agent/aw-approval-test'
+show('准备审批测试素材', await client.callTool({
+  name: 'fs_write',
+  arguments: { path: `${approvalTarget}/keep.txt`, content: 'approval test\n' }
+}))
+
+show('shell_exec: 需要审批（未批准，应拒绝执行）', await client.callTool({
+  name: 'shell_exec',
+  arguments: { command: `rm -rf ${approvalTarget}` }
+}))
+
+show('确认目录仍在', await client.callTool({
+  name: 'shell_exec',
+  arguments: { command: `ls ${approvalTarget}` }
+}))
+
+show('shell_exec: 用户批准后执行', await client.callTool({
+  name: 'shell_exec',
+  arguments: { command: `rm -rf ${approvalTarget}`, approved: true }
+}))
+
+show('确认目录已删除', await client.callTool({
+  name: 'shell_exec',
+  arguments: { command: `ls ${approvalTarget}` }
+}))
+
+show('shell_exec: 绝对禁止（带批准也不行）', await client.callTool({
+  name: 'shell_exec',
+  arguments: { command: 'mkfs.ext4 /dev/sda1', approved: true }
+}))
+
 await client.close()
 console.log('\nselftest done')

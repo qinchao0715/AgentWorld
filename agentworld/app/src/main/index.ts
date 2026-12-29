@@ -91,8 +91,25 @@ function ensureAgent(): ChildProcess {
           event?: unknown
           result?: unknown
           message?: string
+          requestId?: string
+          tool?: string
+          args?: unknown
+          reason?: string
         }
         if (msg.type === 'done' || msg.type === 'error') busy = false
+
+        // 高危命令审批：单独走一条通道，由渲染层弹窗询问用户
+        if (msg.type === 'approval_request') {
+          log.info('审批请求:', msg.tool, JSON.stringify(msg.args ?? {}).slice(0, 160))
+          mainWindow?.webContents.send('aw:approval-request', {
+            requestId: msg.requestId,
+            tool: msg.tool,
+            args: msg.args,
+            reason: msg.reason
+          })
+          return
+        }
+
         // 内核用 type 区分消息种类，渲染层统一用 kind，这里做一次映射
         mainWindow?.webContents.send('aw:agent-event', {
           kind: msg.type,
@@ -203,6 +220,23 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('aw:tab-panel-visible', (_e, visible: unknown) => {
     if (typeof visible === 'boolean') browserTabs?.setPanelVisible(visible)
+  })
+
+  // 审批结果：写回内核 stdin，由内核决定是否带 approved=true 重试
+  ipcMain.handle('aw:approval-respond', (_e, requestId: unknown, approved: unknown, reason: unknown) => {
+    if (typeof requestId !== 'string' || !agentProc?.stdin) return
+    const payload = {
+      type: 'approval_response',
+      requestId,
+      approved: approved === true,
+      reason: typeof reason === 'string' ? reason : undefined
+    }
+    try {
+      agentProc.stdin.write(JSON.stringify(payload) + '\n')
+      log.info('审批结果:', requestId, payload.approved ? '批准' : '拒绝')
+    } catch (err) {
+      log.error('审批结果写回失败:', err)
+    }
   })
 
   // 唯一的「执行」入口：只转发给内核子进程，主进程自己不跑任何命令

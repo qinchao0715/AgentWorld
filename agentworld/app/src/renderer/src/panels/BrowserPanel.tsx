@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight, Plus, RotateCw, Square, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -92,12 +93,12 @@ export function BrowserPanel(): React.JSX.Element {
                 onClick={() => void window.aw.tabClose(tab.id)}
                 title="关闭标签"
               >
-                ×
+                <X className="size-3.5" />
               </button>
             </div>
           ))}
           <Button size="sm" variant="ghost" onClick={() => void window.aw.tabCreate()} title="新建标签">
-            ＋
+            <Plus className="size-4" />
           </Button>
         </div>
 
@@ -107,24 +108,27 @@ export function BrowserPanel(): React.JSX.Element {
             variant="ghost"
             disabled={!active || !canBack}
             onClick={() => active && void window.aw.tabAction(active.id, 'back')}
+            title="后退"
           >
-            ←
+            <ChevronLeft className="size-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={!active || !canForward}
             onClick={() => active && void window.aw.tabAction(active.id, 'forward')}
+            title="前进"
           >
-            →
+            <ChevronRight className="size-4" />
           </Button>
           <Button
             size="sm"
             variant="ghost"
             disabled={!active}
             onClick={() => active && void window.aw.tabAction(active.id, loading ? 'stop' : 'reload')}
+            title={loading ? '停止' : '刷新'}
           >
-            {loading ? '■' : '⟳'}
+            {loading ? <Square className="size-3.5" /> : <RotateCw className="size-4" />}
           </Button>
           <Input
             className="h-7 text-xs"

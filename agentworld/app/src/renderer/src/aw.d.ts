@@ -54,6 +54,18 @@ export type TabEvent =
   | { type: 'loading'; id: string; loading: boolean; canGoBack?: boolean; canGoForward?: boolean }
   | { type: 'failed'; id: string; code: number; desc: string; url: string }
 
+export interface ApprovalRequest {
+  requestId: string
+  tool: string
+  args: Record<string, unknown>
+  reason: string
+}
+
+export interface ApprovalRecord extends ApprovalRequest {
+  approved: boolean
+  at: number
+}
+
 declare global {
   interface AwApi {
     vmConsoleUrl(): Promise<string>
@@ -71,6 +83,8 @@ declare global {
     tabSetBounds(rect: { x: number; y: number; width: number; height: number }): Promise<void>
     tabSetPanelVisible(visible: boolean): Promise<void>
     onTabEvent(cb: (payload: TabEvent) => void): () => void
+    approvalRespond(requestId: string, approved: boolean, reason?: string): Promise<void>
+    onApprovalRequest(cb: (payload: ApprovalRequest) => void): () => void
   }
 
   interface Window {

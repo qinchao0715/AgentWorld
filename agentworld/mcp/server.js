@@ -103,7 +103,7 @@ function runOnGuest(script, timeoutMs = DEFAULT_TIMEOUT) {
 // 定位：抵御模型/提示注入造成的「明显破坏性」操作，不是完整沙箱；真实隔离由 guest VM 提供。
 const ALLOWED_COMMANDS = new Set([
   'ls', 'cat', 'echo', 'pwd', 'whoami', 'id', 'uname', 'df', 'du', 'free', 'ps', 'uptime',
-  'date', 'mkdir', 'touch', 'cp', 'mv', 'grep', 'find', 'head', 'tail', 'wc', 'sort', 'uniq',
+  'date', 'mkdir', 'touch', 'cp', 'grep', 'find', 'head', 'tail', 'wc', 'sort', 'uniq',
   'sed', 'awk', 'python3', 'node', 'git', 'env', 'printenv', 'stat', 'file', 'which', 'tr',
   'cut', 'xargs', 'tar', 'unzip', 'diff', 'nl', 'tee', 'true', 'sleep', 'tree',
   // 只读诊断类
@@ -123,9 +123,20 @@ const DANGEROUS_PATTERNS = [
   { re: /\s-(exec|delete)\b/, why: 'find 的 -exec / -delete 不在白名单能力内' }
 ]
 
+// 会改变系统状态、但用户可能确实需要执行：不直接拒绝，转人工审批（硬约束 4）
+const APPROVAL_COMMANDS = new Set([
+  'rm', 'rmdir', 'mv', 'chmod', 'chown', 'truncate',
+  'kill', 'pkill', 'systemctl', 'apt', 'apt-get', 'dpkg',
+  'curl', 'wget', 'useradd', 'userdel', 'passwd'
+])
+
+/**
+ * 三级判定：allow（直接执行）/ need_approval（弹窗询问用户）/ deny（绝对禁止，不可审批）
+ * @returns {{decision:'allow'|'need_approval'|'deny', reason?:string, command?:string}}
+ */
 function checkCommand(command) {
   for (const { re, why } of DANGEROUS_PATTERNS) {
-    if (re.test(command)) return `命令被安全策略拒绝：${why}`
+    if (re.test(command)) return { decision: 'deny', reason: why }
   }
 
   // 按 shell 分隔符切段，逐段校验首个 token
@@ -134,21 +145,29 @@ function checkCommand(command) {
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
 
-  if (segments.length === 0) return '命令为空'
+  if (segments.length === 0) return { decision: 'deny', reason: '命令为空' }
 
+  let approval = null
   for (const seg of segments) {
     const head = seg.split(/\s+/)[0]
     if (!head || head.startsWith('(') || head.startsWith('{') || head.startsWith('$')) {
-      return `命令被安全策略拒绝：不支持的分段起始 "${seg.slice(0, 32)}"`
+      return { decision: 'deny', reason: `不支持的分段起始 "${seg.slice(0, 32)}"` }
     }
     const name = head.split('/').pop()
     // 允许环境变量赋值前缀，如 FOO=1 ls
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) continue
-    if (!ALLOWED_COMMANDS.has(name)) {
-      return `命令被安全策略拒绝：不在白名单内 "${name}"`
+    if (ALLOWED_COMMANDS.has(name)) continue
+    if (APPROVAL_COMMANDS.has(name)) {
+      approval = approval ?? name
+      continue
     }
+    return { decision: 'deny', reason: `不在白名单内 "${name}"` }
   }
-  return null
+
+  if (approval) {
+    return { decision: 'need_approval', reason: `"${approval}" 会改变系统状态，需要你确认` }
+  }
+  return { decision: 'allow' }
 }
 
 function textResult(text, isError = false) {
@@ -225,15 +244,26 @@ server.registerTool(
     inputSchema: {
       command: z.string().describe('要执行的命令或 bash 脚本片段'),
       cwd: z.string().optional().describe('工作目录，默认 guest 家目录'),
-      timeoutMs: z.number().int().min(1000).max(300000).optional().describe('超时毫秒，默认 30000')
+      timeoutMs: z.number().int().min(1000).max(300000).optional().describe('超时毫秒，默认 30000'),
+      approved: z
+        .boolean()
+        .optional()
+        .describe('是否已获得用户对「需要审批」类命令的批准；只有上层确认后才能传 true')
     }
   },
-  async ({ command, cwd, timeoutMs }) => {
+  async ({ command, cwd, timeoutMs, approved }) => {
     const started = Date.now()
-    const denied = checkCommand(command)
-    if (denied) {
-      log({ tool: 'shell_exec', command, denied })
-      return textResult(denied, true)
+    const check = checkCommand(command)
+
+    if (check.decision === 'deny') {
+      log({ tool: 'shell_exec', command, decision: 'deny', reason: check.reason })
+      return textResult(`命令被安全策略拒绝：${check.reason}`, true)
+    }
+
+    // 需要审批但调用方没有携带「用户已批准」标记：不执行，交给上层去问用户
+    if (check.decision === 'need_approval' && approved !== true) {
+      log({ tool: 'shell_exec', command, decision: 'need_approval', reason: check.reason })
+      return textResult(`NEED_APPROVAL: ${check.reason}`, true)
     }
 
     const script = [
@@ -247,6 +277,8 @@ server.registerTool(
       tool: 'shell_exec',
       command,
       cwd: cwd ?? null,
+      decision: check.decision,
+      approved: check.decision === 'need_approval' ? approved === true : undefined,
       code: r.code,
       timedOut: r.timedOut,
       ms: Date.now() - started

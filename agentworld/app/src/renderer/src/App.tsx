@@ -6,8 +6,9 @@ import { SessionPanel, type TimelineItem } from '@/panels/SessionPanel'
 import { DiffPanel } from '@/panels/DiffPanel'
 import { BrowserPanel } from '@/panels/BrowserPanel'
 import { VmPanel } from '@/panels/VmPanel'
-import { PlaceholderPanel } from '@/panels/PlaceholderPanel'
-import type { AgentPayload } from './aw'
+import { ApprovalPanel } from '@/panels/ApprovalPanel'
+import { ApprovalDialog } from '@/components/ApprovalDialog'
+import type { AgentPayload, ApprovalRecord, ApprovalRequest } from './aw'
 
 type TabKey = 'session' | 'diff' | 'browser' | 'vm' | 'approval'
 
@@ -24,6 +25,8 @@ export function App(): React.JSX.Element {
   const [gateway, setGateway] = useState<boolean | null>(null)
   const [items, setItems] = useState<TimelineItem[]>([])
   const [running, setRunning] = useState(false)
+  const [pending, setPending] = useState<ApprovalRequest | null>(null)
+  const [approvals, setApprovals] = useState<ApprovalRecord[]>([])
   const seq = useRef(0)
 
   const nextId = useCallback((prefix: string) => {
@@ -34,6 +37,24 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void window.aw.health().then(({ gateway: ok }) => setGateway(ok))
   }, [])
+
+  // 高危命令审批：内核发起 → 主进程转发 → 这里弹窗
+  useEffect(() => {
+    return window.aw.onApprovalRequest((request) => {
+      setPending(request)
+    })
+  }, [])
+
+  const decide = useCallback(
+    (approved: boolean) => {
+      const request = pending
+      if (!request) return
+      setPending(null)
+      void window.aw.approvalRespond(request.requestId, approved)
+      setApprovals((prev) => [...prev, { ...request, approved, at: Date.now() }])
+    },
+    [pending]
+  )
 
   useEffect(() => {
     return window.aw.onAgentEvent((payload: AgentPayload) => {
@@ -142,13 +163,10 @@ export function App(): React.JSX.Element {
         {tab === 'diff' && <DiffPanel />}
         {tab === 'browser' && <BrowserPanel />}
         {tab === 'vm' && <VmPanel />}
-        {tab === 'approval' && (
-          <PlaceholderPanel
-            title="审批"
-            hint="高危命令二次确认（硬约束 4）尚未接入；当前由 MCP 层白名单直接拒绝"
-          />
-        )}
+        {tab === 'approval' && <ApprovalPanel records={approvals} />}
       </main>
+
+      {pending && <ApprovalDialog request={pending} onDecide={decide} />}
     </div>
   )
 }

@@ -27,6 +27,15 @@ const api = {
       ipcRenderer.removeListener('aw:tab-event', handler)
     }
   },
+  approvalRespond: (requestId: string, approved: boolean, reason?: string): Promise<void> =>
+    ipcRenderer.invoke('aw:approval-respond', requestId, approved, reason),
+  onApprovalRequest: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => cb(payload)
+    ipcRenderer.on('aw:approval-request', handler)
+    return () => {
+      ipcRenderer.removeListener('aw:approval-request', handler)
+    }
+  },
   onAgentEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, payload: unknown): void => cb(payload)
     ipcRenderer.on('aw:agent-event', handler)

@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
+import { audit, clip } from './audit.js'
+
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MCP_SERVER = join(HERE, '..', 'mcp', 'server.js')
 
@@ -76,15 +78,21 @@ async function chat(messages, tools, model) {
     throw new Error(`网关返回 ${res.status}: ${body.slice(0, 500)}`)
   }
   const data = await res.json()
-  return data.choices?.[0]?.message ?? { role: 'assistant', content: '' }
+  const message = data.choices?.[0]?.message ?? { role: 'assistant', content: '' }
+  // 把 usage 挂在消息上，供审计记录模型开销
+  return { ...message, _usage: data.usage ?? null }
+}
+
+function rawToolText(result) {
+  const parts = (result.content ?? [])
+    .filter((c) => c.type === 'text')
+    .map((c) => c.text)
+  return parts.join('\n') || '(工具无文本输出)'
 }
 
 /** 把 MCP 工具返回拍平成给模型看的字符串 */
 function flattenToolResult(result) {
-  const parts = (result.content ?? [])
-    .filter((c) => c.type === 'text')
-    .map((c) => c.text)
-  const text = parts.join('\n') || '(工具无文本输出)'
+  const text = rawToolText(result)
   return result.isError ? `[工具报错]\n${text}` : text
 }
 
@@ -94,9 +102,20 @@ function flattenToolResult(result) {
  * @param {string} opts.message 用户输入
  * @param {string} [opts.model]
  * @param {(e:object)=>void} [opts.onEvent] 事件回调
+ * @param {(req:{tool:string,args:object,reason:string})=>Promise<{approved:boolean,reason?:string}>} [opts.requestApproval]
+ * @param {string} [opts.runId] 审计用的一次运行标识
  * @returns {Promise<{answer:string, toolCalls:Array, model:string}>}
  */
-export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () => {} }) {
+export async function runAgent({
+  message,
+  model = DEFAULT_MODEL,
+  onEvent = () => {},
+  requestApproval = async () => ({ approved: false, reason: '当前宿主没有提供审批通道' }),
+  runId = `run-${Date.now().toString(36)}`
+}) {
+  const startedAt = Date.now()
+  audit({ runId, event: 'run_start', model, message: clip(message, 500) })
+
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [MCP_SERVER],
@@ -125,9 +144,19 @@ export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () =>
       const assistant = await chat(messages, tools, model)
       const calls = assistant.tool_calls ?? []
 
+      audit({
+        runId,
+        event: 'model_response',
+        step,
+        content: clip(assistant.content, 500),
+        toolCalls: calls.map((c) => ({ name: c.function?.name ?? '', args: clip(c.function?.arguments, 300) })),
+        usage: assistant._usage ?? null
+      })
+
       if (calls.length === 0) {
         const answer = normalizeAnswer(assistant.content)
         onEvent({ type: 'assistant', text: answer })
+        audit({ runId, event: 'run_end', ok: true, answer: clip(answer), steps: step + 1, toolCalls: toolCalls.length, ms: Date.now() - startedAt })
         return { answer, toolCalls, model }
       }
 
@@ -155,14 +184,59 @@ export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () =>
         executed++
 
         onEvent({ type: 'tool_call', name, args })
+        const toolStarted = Date.now()
 
         let output
+        let isError = false
         try {
-          const result = await client.callTool({ name, arguments: args })
-          output = flattenToolResult(result)
+          let result = await client.callTool({ name, arguments: args })
+          let raw = rawToolText(result)
+
+          // MCP 侧判定「需要用户确认」：弹窗询问，批准后才带 approved=true 重试
+          if (result.isError && raw.startsWith('NEED_APPROVAL:')) {
+            const reason = raw.slice('NEED_APPROVAL:'.length).trim()
+            onEvent({ type: 'approval_pending', tool: name, args, reason })
+            audit({ runId, event: 'approval_request', tool: name, args: clip(args, 400), reason })
+
+            const decision = await requestApproval({ tool: name, args, reason })
+
+            audit({
+              runId,
+              event: 'approval_decision',
+              tool: name,
+              approved: decision.approved === true,
+              decidedBy: 'user',
+              reason: clip(decision.reason ?? '', 200)
+            })
+            onEvent({ type: 'approval_decided', tool: name, approved: decision.approved === true })
+
+            if (decision.approved === true) {
+              result = await client.callTool({ name, arguments: { ...args, approved: true } })
+              raw = rawToolText(result)
+              output = flattenToolResult(result)
+              isError = result.isError === true
+            } else {
+              output = `[用户拒绝] 该操作未执行。${decision.reason ?? ''}`.trim()
+              isError = true
+            }
+          } else {
+            output = flattenToolResult(result)
+            isError = result.isError === true
+          }
         } catch (err) {
           output = `[工具调用失败] ${err.message}`
+          isError = true
         }
+
+        audit({
+          runId,
+          event: 'tool_result',
+          tool: name,
+          args: clip(args, 400),
+          output: clip(output),
+          isError,
+          ms: Date.now() - toolStarted
+        })
 
         toolCalls.push({ name, args, output })
         onEvent({ type: 'tool_result', name, output })
@@ -178,12 +252,14 @@ export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () =>
         )
         const answer = normalizeAnswer(final.content)
         onEvent({ type: 'assistant', text: answer })
+        audit({ runId, event: 'run_end', ok: true, answer: clip(answer), steps: step + 1, toolCalls: toolCalls.length, ms: Date.now() - startedAt, note: '重复调用收敛' })
         return { answer, toolCalls, model }
       }
     }
 
     const fallback = '已达到工具调用步数上限，任务未完成。'
     onEvent({ type: 'assistant', text: fallback })
+    audit({ runId, event: 'run_end', ok: false, answer: fallback, toolCalls: toolCalls.length, ms: Date.now() - startedAt })
     return { answer: fallback, toolCalls, model }
   } finally {
     await client.close()
