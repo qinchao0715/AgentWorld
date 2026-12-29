@@ -8,6 +8,25 @@ const api = {
   health: (): Promise<{ gateway: boolean }> => ipcRenderer.invoke('aw:health'),
   agentRun: (message: string): Promise<{ id: string } | { error: string }> =>
     ipcRenderer.invoke('aw:agent-run', message),
+  diffList: (): Promise<unknown> => ipcRenderer.invoke('aw:diff-list'),
+  diffFile: (path: string): Promise<unknown> => ipcRenderer.invoke('aw:diff-file', path),
+  tabCreate: (url?: string): Promise<unknown> => ipcRenderer.invoke('aw:tab-create', url),
+  tabClose: (id: string): Promise<void> => ipcRenderer.invoke('aw:tab-close', id),
+  tabActivate: (id: string): Promise<void> => ipcRenderer.invoke('aw:tab-activate', id),
+  tabNavigate: (id: string, url: string): Promise<unknown> => ipcRenderer.invoke('aw:tab-navigate', id, url),
+  tabAction: (id: string, kind: 'back' | 'forward' | 'reload' | 'stop'): Promise<void> =>
+    ipcRenderer.invoke('aw:tab-action', id, kind),
+  tabSetBounds: (rect: { x: number; y: number; width: number; height: number }): Promise<void> =>
+    ipcRenderer.invoke('aw:tab-bounds', rect),
+  tabSetPanelVisible: (visible: boolean): Promise<void> =>
+    ipcRenderer.invoke('aw:tab-panel-visible', visible),
+  onTabEvent: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, payload: unknown): void => cb(payload)
+    ipcRenderer.on('aw:tab-event', handler)
+    return () => {
+      ipcRenderer.removeListener('aw:tab-event', handler)
+    }
+  },
   onAgentEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, payload: unknown): void => cb(payload)
     ipcRenderer.on('aw:agent-event', handler)

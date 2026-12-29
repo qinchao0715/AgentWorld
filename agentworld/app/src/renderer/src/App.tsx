@@ -3,14 +3,17 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { SessionPanel, type TimelineItem } from '@/panels/SessionPanel'
+import { DiffPanel } from '@/panels/DiffPanel'
+import { BrowserPanel } from '@/panels/BrowserPanel'
 import { VmPanel } from '@/panels/VmPanel'
 import { PlaceholderPanel } from '@/panels/PlaceholderPanel'
 import type { AgentPayload } from './aw'
 
-type TabKey = 'session' | 'browser' | 'vm' | 'approval'
+type TabKey = 'session' | 'diff' | 'browser' | 'vm' | 'approval'
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'session', label: '会话' },
+  { key: 'diff', label: 'Diff' },
   { key: 'browser', label: '浏览器' },
   { key: 'vm', label: '虚拟机' },
   { key: 'approval', label: '审批' }
@@ -136,12 +139,8 @@ export function App(): React.JSX.Element {
 
       <main className="min-h-0 flex-1">
         {tab === 'session' && <SessionPanel items={items} running={running} onSend={handleSend} />}
-        {tab === 'browser' && (
-          <PlaceholderPanel
-            title="内置浏览器"
-            hint="多标签将由 WebContentsView 承载（M02 未接入），当前为占位"
-          />
-        )}
+        {tab === 'diff' && <DiffPanel />}
+        {tab === 'browser' && <BrowserPanel />}
         {tab === 'vm' && <VmPanel />}
         {tab === 'approval' && (
           <PlaceholderPanel

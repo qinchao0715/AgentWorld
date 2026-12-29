@@ -21,6 +21,39 @@ export interface AgentPayload {
   message?: string
 }
 
+export interface ChangedFile {
+  path: string
+  index: string
+  working: string
+}
+
+export interface DiffListResult {
+  root?: string
+  files?: ChangedFile[]
+  error?: string
+}
+
+export interface FileDiff {
+  path: string
+  original: string
+  modified: string
+  deleted: boolean
+  truncated: boolean
+  error?: string
+}
+
+export interface BrowserTabInfo {
+  id: string
+  url: string
+  title: string
+}
+
+export type TabEvent =
+  | { type: 'tabs'; activeId: string | null; tabs: BrowserTabInfo[] }
+  | { type: 'navigate'; id: string; url: string; canGoBack: boolean; canGoForward: boolean }
+  | { type: 'loading'; id: string; loading: boolean; canGoBack?: boolean; canGoForward?: boolean }
+  | { type: 'failed'; id: string; code: number; desc: string; url: string }
+
 declare global {
   interface AwApi {
     vmConsoleUrl(): Promise<string>
@@ -28,6 +61,16 @@ declare global {
     health(): Promise<{ gateway: boolean }>
     agentRun(message: string): Promise<{ id: string } | { error: string }>
     onAgentEvent(cb: (payload: AgentPayload) => void): () => void
+    diffList(): Promise<DiffListResult>
+    diffFile(path: string): Promise<FileDiff>
+    tabCreate(url?: string): Promise<{ id?: string; error?: string }>
+    tabClose(id: string): Promise<void>
+    tabActivate(id: string): Promise<void>
+    tabNavigate(id: string, url: string): Promise<{ error?: string } | void>
+    tabAction(id: string, kind: 'back' | 'forward' | 'reload' | 'stop'): Promise<void>
+    tabSetBounds(rect: { x: number; y: number; width: number; height: number }): Promise<void>
+    tabSetPanelVisible(visible: boolean): Promise<void>
+    onTabEvent(cb: (payload: TabEvent) => void): () => void
   }
 
   interface Window {

@@ -1,0 +1,212 @@
+import { BrowserWindow, WebContentsView, shell } from 'electron'
+import { randomUUID } from 'node:crypto'
+
+// M02：内置浏览器多标签。
+// 每个标签是一个 WebContentsView，覆盖在渲染层上方；渲染层只负责画标签条/地址栏，
+// 并把内容区的矩形坐标上报给这里做布局。
+// 安全：每个 view 都开 sandbox + contextIsolation，禁用 nodeIntegration，只允许 http/https。
+
+interface Tab {
+  id: string
+  view: WebContentsView
+  attached: boolean
+  url: string
+  title: string
+}
+
+interface Rect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+const DEFAULT_URL = 'https://www.bing.com'
+
+function normalizeUrl(input: string): string | null {
+  const raw = input.trim()
+  if (!raw) return null
+  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) ? raw : `https://${raw}`
+  try {
+    const url = new URL(withScheme)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+export class BrowserTabs {
+  private tabs = new Map<string, Tab>()
+  private activeId: string | null = null
+  private bounds: Rect = { x: 0, y: 0, width: 0, height: 0 }
+  private panelVisible = false
+
+  constructor(private readonly win: BrowserWindow) {}
+
+  private emit(payload: Record<string, unknown>): void {
+    if (this.win.isDestroyed()) return
+    this.win.webContents.send('aw:tab-event', payload)
+  }
+
+  private snapshot(): void {
+    this.emit({
+      type: 'tabs',
+      activeId: this.activeId,
+      tabs: [...this.tabs.values()].map((t) => ({ id: t.id, url: t.url, title: t.title }))
+    })
+  }
+
+  create(input?: string): { id: string } | { error: string } {
+    const url = normalizeUrl(input ?? DEFAULT_URL)
+    if (!url) return { error: '只支持 http/https 地址' }
+
+    const view = new WebContentsView({
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true
+      }
+    })
+
+    const id = randomUUID()
+    const tab: Tab = { id, view, attached: false, url, title: url }
+    this.tabs.set(id, tab)
+
+    const wc = view.webContents
+
+    // 外链一律交给系统浏览器，不在内置浏览器里弹窗
+    wc.setWindowOpenHandler(({ url: target }) => {
+      void shell.openExternal(target)
+      return { action: 'deny' }
+    })
+
+    wc.on('did-navigate', (_e, current) => {
+      tab.url = current
+      this.emit({ type: 'navigate', id, url: current, canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() })
+      this.snapshot()
+    })
+    wc.on('did-navigate-in-page', (_e, current) => {
+      tab.url = current
+      this.emit({ type: 'navigate', id, url: current, canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() })
+    })
+    wc.on('page-title-updated', (_e, title) => {
+      tab.title = title
+      this.snapshot()
+    })
+    wc.on('did-start-loading', () => this.emit({ type: 'loading', id, loading: true }))
+    wc.on('did-stop-loading', () =>
+      this.emit({
+        type: 'loading',
+        id,
+        loading: false,
+        canGoBack: wc.navigationHistory.canGoBack(),
+        canGoForward: wc.navigationHistory.canGoForward()
+      })
+    )
+    wc.on('did-fail-load', (_e, code, desc, failedUrl) => {
+      this.emit({ type: 'failed', id, code, desc, url: failedUrl })
+    })
+
+    void wc.loadURL(url)
+
+    this.activeId = id
+    this.applyLayout()
+    this.snapshot()
+    return { id }
+  }
+
+  close(id: string): void {
+    const tab = this.tabs.get(id)
+    if (!tab) return
+    this.detach(tab)
+    tab.view.webContents.close()
+    this.tabs.delete(id)
+
+    if (this.activeId === id) {
+      this.activeId = this.tabs.keys().next().value ?? null
+    }
+    this.applyLayout()
+    this.snapshot()
+  }
+
+  activate(id: string): void {
+    if (!this.tabs.has(id)) return
+    this.activeId = id
+    this.applyLayout()
+    this.snapshot()
+  }
+
+  navigate(id: string, input: string): { error: string } | void {
+    const tab = this.tabs.get(id)
+    if (!tab) return { error: '标签不存在' }
+    const url = normalizeUrl(input)
+    if (!url) return { error: '只支持 http/https 地址' }
+    void tab.view.webContents.loadURL(url)
+  }
+
+  action(id: string, kind: 'back' | 'forward' | 'reload' | 'stop'): void {
+    const tab = this.tabs.get(id)
+    if (!tab) return
+    const wc = tab.view.webContents
+    const history = wc.navigationHistory
+    if (kind === 'back' && history.canGoBack()) history.goBack()
+    if (kind === 'forward' && history.canGoForward()) history.goForward()
+    if (kind === 'reload') wc.reload()
+    if (kind === 'stop') wc.stop()
+  }
+
+  setBounds(rect: Rect): void {
+    this.bounds = rect
+    this.applyLayout()
+  }
+
+  /** 切到别的页签时把 WebContentsView 全部摘掉，否则它会盖住渲染层 */
+  setPanelVisible(visible: boolean): void {
+    this.panelVisible = visible
+    this.applyLayout()
+  }
+
+  private detach(tab: Tab): void {
+    if (!tab.attached) return
+    this.win.contentView.removeChildView(tab.view)
+    tab.attached = false
+  }
+
+  private applyLayout(): void {
+    const active = this.activeId ? this.tabs.get(this.activeId) : null
+
+    for (const tab of this.tabs.values()) {
+      if (tab !== active) this.detach(tab)
+    }
+
+    if (!active) return
+
+    const { width, height } = this.bounds
+    if (!this.panelVisible || width <= 0 || height <= 0) {
+      this.detach(active)
+      return
+    }
+
+    if (!active.attached) {
+      this.win.contentView.addChildView(active.view)
+      active.attached = true
+    }
+    active.view.setBounds({
+      x: Math.round(this.bounds.x),
+      y: Math.round(this.bounds.y),
+      width: Math.round(width),
+      height: Math.round(height)
+    })
+  }
+
+  destroy(): void {
+    for (const tab of this.tabs.values()) {
+      this.detach(tab)
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
+    }
+    this.tabs.clear()
+    this.activeId = null
+  }
+}

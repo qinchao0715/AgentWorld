@@ -3,6 +3,9 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import log from 'electron-log/main'
 
+import { listChangedFiles, readFileDiff } from './git-diff'
+import { BrowserTabs } from './browser-tabs'
+
 // 架构红线：Electron 主进程只做「转发 + 展示」，绝不执行 Agent 生成的命令。
 // 所有命令执行都在 WSL2 -> guest VM 内完成（见 mcp/server.js）。
 // 这里只负责：检查参数 -> 把请求交给独立的内核子进程 -> 把内核事件转发给渲染层。
@@ -18,6 +21,7 @@ const AGENT_HOST = join(AGENT_CORE_DIR, 'host.js')
 const MAX_MESSAGE = 4000
 
 let mainWindow: BrowserWindow | null = null
+let browserTabs: BrowserTabs | null = null
 let agentProc: ChildProcess | null = null
 let stdoutBuffer = ''
 let busy = false
@@ -41,8 +45,12 @@ function createWindow(): void {
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
   mainWindow.on('closed', () => {
+    browserTabs?.destroy()
+    browserTabs = null
     mainWindow = null
   })
+
+  browserTabs = new BrowserTabs(mainWindow)
 
   // 外链一律交给系统浏览器，不在应用内打开
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -157,6 +165,44 @@ app.whenReady().then(() => {
     } catch {
       return { gateway: false }
     }
+  })
+
+  // M03：只读地取仓库改动与单个文件的 HEAD/工作区内容
+  ipcMain.handle('aw:diff-list', () => listChangedFiles())
+  ipcMain.handle('aw:diff-file', (_event, relPath: unknown) => {
+    if (typeof relPath !== 'string') return { error: '参数类型错误' }
+    return readFileDiff(relPath)
+  })
+
+  // M02：内置浏览器多标签（每个标签都是一个 WebContentsView）
+  ipcMain.handle('aw:tab-create', (_e, url: unknown) => {
+    if (!browserTabs) return { error: '窗口未就绪' }
+    return browserTabs.create(typeof url === 'string' ? url : undefined)
+  })
+  ipcMain.handle('aw:tab-close', (_e, id: unknown) => {
+    if (typeof id === 'string') browserTabs?.close(id)
+  })
+  ipcMain.handle('aw:tab-activate', (_e, id: unknown) => {
+    if (typeof id === 'string') browserTabs?.activate(id)
+  })
+  ipcMain.handle('aw:tab-navigate', (_e, id: unknown, url: unknown) => {
+    if (typeof id !== 'string' || typeof url !== 'string') return { error: '参数类型错误' }
+    return browserTabs?.navigate(id, url)
+  })
+  ipcMain.handle('aw:tab-action', (_e, id: unknown, kind: unknown) => {
+    const allowed = ['back', 'forward', 'reload', 'stop']
+    if (typeof id !== 'string' || typeof kind !== 'string' || !allowed.includes(kind)) return
+    browserTabs?.action(id, kind as 'back' | 'forward' | 'reload' | 'stop')
+  })
+  ipcMain.handle('aw:tab-bounds', (_e, rect: unknown) => {
+    if (!rect || typeof rect !== 'object') return
+    const r = rect as Record<string, unknown>
+    const nums = ['x', 'y', 'width', 'height'].map((k) => Number(r[k]))
+    if (nums.some((n) => !Number.isFinite(n))) return
+    browserTabs?.setBounds({ x: nums[0], y: nums[1], width: nums[2], height: nums[3] })
+  })
+  ipcMain.handle('aw:tab-panel-visible', (_e, visible: unknown) => {
+    if (typeof visible === 'boolean') browserTabs?.setPanelVisible(visible)
   })
 
   // 唯一的「执行」入口：只转发给内核子进程，主进程自己不跑任何命令
