@@ -30,6 +30,18 @@ const SYSTEM_PROMPT = [
   '4. 一次只做被要求的事，不要扩大操作范围。'
 ].join('\n')
 
+/**
+ * 小参数模型有时只回 `{}` 或空串：这时给一句明确的兜底文案，
+ * 不编造内容，只提示「结果见工具卡片」。
+ */
+function normalizeAnswer(text) {
+  const t = (text ?? '').trim()
+  if (!t || t === '{}' || t === '[]' || t === 'null') {
+    return '（本地模型未给出文字结论；工具已执行完成，结果见上方工具卡片）'
+  }
+  return t
+}
+
 /** MCP 工具描述 -> OpenAI 风格 function tools */
 function toOpenAiTools(mcpTools) {
   return mcpTools.map((t) => ({
@@ -114,7 +126,7 @@ export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () =>
       const calls = assistant.tool_calls ?? []
 
       if (calls.length === 0) {
-        const answer = assistant.content ?? ''
+        const answer = normalizeAnswer(assistant.content)
         onEvent({ type: 'assistant', text: answer })
         return { answer, toolCalls, model }
       }
@@ -164,7 +176,7 @@ export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () =>
           undefined,
           model
         )
-        const answer = final.content ?? ''
+        const answer = normalizeAnswer(final.content)
         onEvent({ type: 'assistant', text: answer })
         return { answer, toolCalls, model }
       }

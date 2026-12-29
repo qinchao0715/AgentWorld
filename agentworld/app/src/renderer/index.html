@@ -2,55 +2,19 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!--
+      生产环境 CSP。script-src 不加 unsafe-inline/eval：
+      渲染层只加载本地产物，不执行任何远程脚本。
+      (开发模式 HMR 需要的放宽由主进程按 ELECTRON_RENDERER_URL 在 session 层覆盖)
+    -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-src http://localhost:6080 http://127.0.0.1:6080; connect-src 'self' http://localhost:6080 http://127.0.0.1:6080"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src http://localhost:6080 http://127.0.0.1:6080; connect-src 'self' http://localhost:6080 http://127.0.0.1:6080"
     />
     <title>AgentWorld</title>
-    <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <header class="titlebar">
-      <span class="brand">AgentWorld</span>
-      <nav class="tabs" id="tabs">
-        <button class="tab active" data-panel="session">会话</button>
-        <button class="tab" data-panel="browser">浏览器</button>
-        <button class="tab" data-panel="vm">虚拟机</button>
-        <button class="tab" data-panel="approval">审批</button>
-      </nav>
-      <span class="status" id="status">检测中…</span>
-    </header>
-
-    <main>
-      <section class="panel active" id="panel-session">
-        <h2>Agent 会话</h2>
-        <p class="hint">消息流与工具调用时间线（待接入 MCP 编排层）</p>
-        <div class="placeholder">M04 编排层未接入</div>
-      </section>
-
-      <section class="panel" id="panel-browser">
-        <h2>内置浏览器</h2>
-        <p class="hint">多标签由 WebContentsView 承载，此处为占位</p>
-        <div class="placeholder">M02 浏览器面板待接入</div>
-      </section>
-
-      <section class="panel" id="panel-vm">
-        <h2>虚拟机控制台</h2>
-        <p class="hint">noVNC 嵌入 guest（127.0.0.1:6080 → QEMU VNC 127.0.0.1:5901）</p>
-        <div class="row">
-          <input id="vmUrl" readonly />
-          <button id="connect">连接</button>
-        </div>
-        <iframe id="vmFrame" title="VM console" sandbox="allow-scripts allow-same-origin"></iframe>
-      </section>
-
-      <section class="panel" id="panel-approval">
-        <h2>审批</h2>
-        <p class="hint">危险命令二次确认（待接入 MCP 审批钩子）</p>
-        <div class="placeholder">M06 审批弹窗待接入</div>
-      </section>
-    </main>
-
-    <script type="module" src="./src/main.ts"></script>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>
