@@ -1,0 +1,109 @@
+:root {
+  --bg: #14161a;
+  --panel: #1b1e24;
+  --line: #2a2f38;
+  --fg: #e6e8ec;
+  --muted: #8b929e;
+  --accent: #e0653a;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.brand { font-weight: 600; letter-spacing: 0.5px; }
+
+.tabs { display: flex; gap: 4px; }
+
+.tab {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.tab:hover { color: var(--fg); }
+
+.tab.active {
+  color: var(--fg);
+  border-color: var(--line);
+  background: #23272f;
+}
+
+.status { margin-left: auto; color: var(--muted); font-size: 12px; }
+.status.ok { color: #58c98a; }
+.status.bad { color: #e0653a; }
+
+main { flex: 1; min-height: 0; display: flex; }
+
+.panel {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  width: 100%;
+  min-height: 0;
+}
+
+.panel.active { display: flex; }
+
+h2 { margin: 0; font-size: 15px; font-weight: 600; }
+
+.hint { margin: 0; color: var(--muted); font-size: 12px; }
+
+.placeholder {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.row { display: flex; gap: 8px; }
+
+input {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #101216;
+  color: var(--fg);
+  font: inherit;
+}
+
+button#connect {
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+}
+
+iframe {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #000;
+}

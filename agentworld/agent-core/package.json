@@ -1,0 +1,14 @@
+{
+  "name": "agentworld-agent-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentWorld Agent 内核：LiteLLM 工具调用循环 + MCP 工具执行（与 Electron 无关，可独立运行）",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3"
+  }
+}

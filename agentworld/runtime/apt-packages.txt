@@ -1,0 +1,16 @@
+qemu-system-x86
+qemu-utils
+libvirt-daemon-system
+libvirt-clients
+virtinst
+cloud-image-utils
+ovmf
+novnc
+websockify
+socat
+openssh-server
+bridge-utils
+dnsmasq-base
+python3-venv
+python3-pip
+sshpass

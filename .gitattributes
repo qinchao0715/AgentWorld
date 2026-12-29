@@ -1,0 +1,9 @@
+# 换行：默认自动识别，但 WSL/容器里执行的脚本必须固定 LF，否则 bash 会报 $'\r' 错误
+* text=auto
+*.sh text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.json text eol=lf
+*.md text eol=lf

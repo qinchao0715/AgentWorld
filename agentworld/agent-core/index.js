@@ -1,0 +1,181 @@
+// AgentWorld Agent 内核（纯 Node，不依赖 Electron）
+//
+// 职责边界：
+//   1) 与 LiteLLM 网关对话，负责工具调用循环；
+//   2) 通过 MCP stdio 客户端调用工具，工具的真实执行体在 guest VM（见 ../mcp/server.js）。
+//   本模块自己不执行任何命令，也不持有任何模型密钥（密钥只在 litellm/.env）。
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const MCP_SERVER = join(HERE, '..', 'mcp', 'server.js')
+
+const GATEWAY = process.env.AW_GATEWAY_URL ?? 'http://127.0.0.1:4000'
+// 这是 LiteLLM 的本地 master key（虚拟 key），不是任何厂商的真实密钥
+const GATEWAY_KEY = process.env.AW_GATEWAY_KEY ?? 'sk-agentworld-local'
+// 默认走本地 Ollama 模型，避免消耗商用额度
+const DEFAULT_MODEL = process.env.AW_MODEL ?? 'local-qwen2.5-7b'
+const MAX_STEPS = Number(process.env.AW_MAX_STEPS ?? 6)
+
+const SYSTEM_PROMPT = [
+  '你是 AgentWorld 的执行型 Agent，运行在一个受控的 Ubuntu 虚拟机里。',
+  '你可以调用工具：fs_read 读文件、fs_write 写文件、shell_exec 执行 shell 命令。',
+  '规则：',
+  '1. 需要事实时先调用工具获取，不要凭空猜测；',
+  '2. 一条命令能拿到全部信息时不要拆成多次；同一命令不要重复执行；',
+  '3. 信息已经足够就立刻用中文回答，不要再调用工具；',
+  '4. 一次只做被要求的事，不要扩大操作范围。'
+].join('\n')
+
+/** MCP 工具描述 -> OpenAI 风格 function tools */
+function toOpenAiTools(mcpTools) {
+  return mcpTools.map((t) => ({
+    type: 'function',
+    function: {
+      name: t.name,
+      description: t.description ?? '',
+      parameters: t.inputSchema ?? { type: 'object', properties: {} }
+    }
+  }))
+}
+
+async function chat(messages, tools, model) {
+  const payload = { model, messages, temperature: 0.2 }
+  if (tools && tools.length > 0) {
+    payload.tools = tools
+    payload.tool_choice = 'auto'
+  }
+
+  const res = await fetch(`${GATEWAY}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${GATEWAY_KEY}`
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(180000)
+  })
+
+  if (!res.ok) {
+    const body = await res.text()
+    throw new Error(`网关返回 ${res.status}: ${body.slice(0, 500)}`)
+  }
+  const data = await res.json()
+  return data.choices?.[0]?.message ?? { role: 'assistant', content: '' }
+}
+
+/** 把 MCP 工具返回拍平成给模型看的字符串 */
+function flattenToolResult(result) {
+  const parts = (result.content ?? [])
+    .filter((c) => c.type === 'text')
+    .map((c) => c.text)
+  const text = parts.join('\n') || '(工具无文本输出)'
+  return result.isError ? `[工具报错]\n${text}` : text
+}
+
+/**
+ * 运行一轮 Agent 任务。
+ * @param {object} opts
+ * @param {string} opts.message 用户输入
+ * @param {string} [opts.model]
+ * @param {(e:object)=>void} [opts.onEvent] 事件回调
+ * @returns {Promise<{answer:string, toolCalls:Array, model:string}>}
+ */
+export async function runAgent({ message, model = DEFAULT_MODEL, onEvent = () => {} }) {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [MCP_SERVER],
+    stderr: 'pipe'
+  })
+
+  const client = new Client({ name: 'agentworld-core', version: '0.1.0' })
+  await client.connect(transport)
+  onEvent({ type: 'mcp_connected' })
+
+  try {
+    const { tools: mcpTools } = await client.listTools()
+    const tools = toOpenAiTools(mcpTools)
+    onEvent({ type: 'tools_listed', tools: mcpTools.map((t) => t.name) })
+
+    /** @type {Array<object>} */
+    const messages = [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: message }
+    ]
+    const toolCalls = []
+    // 相同工具 + 相同参数的第二次调用直接跳过：小参数模型容易陷入「查完还查」的循环
+    const seen = new Map()
+
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const assistant = await chat(messages, tools, model)
+      const calls = assistant.tool_calls ?? []
+
+      if (calls.length === 0) {
+        const answer = assistant.content ?? ''
+        onEvent({ type: 'assistant', text: answer })
+        return { answer, toolCalls, model }
+      }
+
+      messages.push({ role: 'assistant', content: assistant.content ?? '', tool_calls: calls })
+
+      let executed = 0
+      for (const call of calls) {
+        const name = call.function?.name ?? ''
+        let args = {}
+        try {
+          args = call.function?.arguments ? JSON.parse(call.function.arguments) : {}
+        } catch {
+          args = {}
+        }
+
+        const key = `${name}:${JSON.stringify(args)}`
+        const hits = seen.get(key) ?? 0
+        if (hits > 0) {
+          const skip = `[跳过重复调用] 参数完全相同的 ${name} 已经执行过，结果见前文，请直接基于已有结果回答。`
+          onEvent({ type: 'tool_skipped', name, args })
+          messages.push({ role: 'tool', tool_call_id: call.id, content: skip })
+          continue
+        }
+        seen.set(key, hits + 1)
+        executed++
+
+        onEvent({ type: 'tool_call', name, args })
+
+        let output
+        try {
+          const result = await client.callTool({ name, arguments: args })
+          output = flattenToolResult(result)
+        } catch (err) {
+          output = `[工具调用失败] ${err.message}`
+        }
+
+        toolCalls.push({ name, args, output })
+        onEvent({ type: 'tool_result', name, output })
+        messages.push({ role: 'tool', tool_call_id: call.id, content: output })
+      }
+
+      // 整轮都是重复调用：模型卡住了，强制不带工具收尾
+      if (executed === 0) {
+        const final = await chat(
+          [...messages, { role: 'user', content: '请停止调用工具，直接基于上面的工具结果用中文给出结论。' }],
+          undefined,
+          model
+        )
+        const answer = final.content ?? ''
+        onEvent({ type: 'assistant', text: answer })
+        return { answer, toolCalls, model }
+      }
+    }
+
+    const fallback = '已达到工具调用步数上限，任务未完成。'
+    onEvent({ type: 'assistant', text: fallback })
+    return { answer: fallback, toolCalls, model }
+  } finally {
+    await client.close()
+  }
+}
+
+export { GATEWAY, DEFAULT_MODEL }

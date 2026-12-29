@@ -1,0 +1,25 @@
+services:
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    container_name: aw-litellm
+    restart: unless-stopped
+    ports:
+      # 只绑回环，宿主 Electron 通过 localhost:4000 访问
+      - "127.0.0.1:4000:4000"
+    env_file:
+      - .env
+    environment:
+      # 容器内访问宿主 Ollama 走 host.docker.internal（compose 下面已声明）
+      OLLAMA_API_BASE: ${OLLAMA_API_BASE:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+    # 容器内必须监听 0.0.0.0 才能被 docker 端口映射转发；对外只暴露到宿主回环
+    command: ["--config", "/app/config.yaml", "--host", "0.0.0.0", "--port", "4000"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3).status==200 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

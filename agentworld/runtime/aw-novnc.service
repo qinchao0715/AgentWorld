@@ -1,0 +1,15 @@
+[Unit]
+Description=AgentWorld noVNC bridge (websockify -> QEMU VNC 127.0.0.1:5901)
+After=libvirtd.service
+Requires=libvirtd.service
+
+[Service]
+Type=simple
+User=qin
+Group=qin
+ExecStart=/usr/bin/websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

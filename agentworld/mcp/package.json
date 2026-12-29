@@ -1,0 +1,16 @@
+{
+  "name": "agentworld-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentWorld MCP Server（stdio）：向 Agent 暴露受控工具面，所有执行落在 guest VM 内",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "selftest": "node selftest.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
+  }
+}

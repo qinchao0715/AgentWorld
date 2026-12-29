@@ -1,0 +1,32 @@
+# 虚拟化重物（体积大，不入库）
+vm/base/*
+vm/disks/*
+runtime/wsl/*
+!runtime/wsl/*.sh
+models/*
+logs/*
+!vm/base/.gitkeep
+!vm/disks/.gitkeep
+!models/.gitkeep
+!logs/.gitkeep
+
+# 依赖与构建产物
+node_modules/
+dist/
+out/
+build/
+.pnpm-store/
+
+# 密钥：任何情况下不得入库
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+docker/litellm/.env
+
+# 运行时杂项
+*.qcow2
+*.img
+*.iso
+*.log

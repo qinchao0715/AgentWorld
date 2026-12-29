@@ -1,0 +1,51 @@
+#cloud-config
+# AgentWorld guest 初始化（首次启动时执行一次）
+hostname: agentworld-guest
+manage_etc_hosts: true
+timezone: Asia/Shanghai
+
+users:
+  - name: agent
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: false
+    plain_text_passwd: "agentworld"
+    groups: [adm, sudo]
+  - name: ubuntu
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: false
+    plain_text_passwd: "agentworld"
+
+ssh_pwauth: true
+disable_root: true
+
+apt:
+  primary:
+    - arches: [default]
+      uri: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu"
+  security:
+    - arches: [default]
+      uri: "https://mirrors.tuna.tsinghua.edu.cn/ubuntu"
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - qemu-guest-agent
+  - openssh-server
+  - ubuntu-desktop-minimal
+  - tigervnc-standalone-server
+  - dbus-x11
+  - xterm
+  - curl
+  - git
+
+runcmd:
+  - [ systemctl, enable, --now, ssh ]
+  - [ systemctl, enable, --now, qemu-guest-agent ]
+  - [ systemctl, set-default, graphical.target ]
+  - [ bash, -lc, "grep -q '^PasswordAuthentication yes' /etc/ssh/sshd_config || sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config; systemctl restart ssh" ]
+  - [ bash, -lc, "touch /var/log/agentworld-cloudinit.done" ]
+
+final_message: "AgentWorld guest 初始化完成，耗时 $UPTIME 秒"
