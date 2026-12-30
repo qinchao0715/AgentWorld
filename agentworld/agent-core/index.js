@@ -24,12 +24,14 @@ const MAX_STEPS = Number(process.env.AW_MAX_STEPS ?? 6)
 
 const SYSTEM_PROMPT = [
   '你是 AgentWorld 的执行型 Agent，运行在一个受控的 Ubuntu 虚拟机里。',
-  '你可以调用工具：fs_read 读文件、fs_write 写文件、shell_exec 执行 shell 命令。',
+  '你可以调用工具：fs_read 读文件、fs_write 写文件、shell_exec 执行 shell 命令、',
+  'fs_upload 把宿主工作区的文件（支持批量/大文件）传到 guest、fs_download 从 guest 拉回工作区。',
   '规则：',
   '1. 需要事实时先调用工具获取，不要凭空猜测；',
   '2. 一条命令能拿到全部信息时不要拆成多次；同一命令不要重复执行；',
   '3. 信息已经足够就立刻用中文回答，不要再调用工具；',
-  '4. 一次只做被要求的事，不要扩大操作范围。'
+  '4. 一次只做被要求的事，不要扩大操作范围；',
+  '5. 传输文件用 fs_upload / fs_download，不要用 fs_write 逐段拼内容。'
 ].join('\n')
 
 /**
@@ -125,6 +127,27 @@ export async function runAgent({
     env: Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'))
   })
 
+  // M01：传输进度走 MCP 自定义通知（notifications/aw-transfer）。
+  // Protocol.connect 会保留已存在的 onmessage 并先调用它，所以这里能旁路拿到所有消息，
+  // 又不影响 SDK 自己的响应/请求分发。
+  transport.onmessage = (message) => {
+    if (message && typeof message === 'object' && message.method === 'notifications/aw-transfer') {
+      const p = message.params ?? {}
+      onEvent({
+        type: 'transfer_progress',
+        id: String(p.id ?? ''),
+        direction: p.direction === 'download' ? 'download' : 'upload',
+        phase: String(p.phase ?? 'progress'),
+        file: String(p.file ?? ''),
+        index: Number(p.index ?? 0),
+        files: Number(p.files ?? 0),
+        sent: Number(p.sent ?? 0),
+        totalBytes: Number(p.totalBytes ?? 0),
+        pct: Number(p.pct ?? 0)
+      })
+    }
+  }
+
   const client = new Client({ name: 'agentworld-core', version: '0.1.0' })
   await client.connect(transport)
   onEvent({ type: 'mcp_connected' })
@@ -189,10 +212,18 @@ export async function runAgent({
         onEvent({ type: 'tool_call', name, args })
         const toolStarted = Date.now()
 
+        // 硬约束 4 的边界在可信侧（本进程）：模型自带的 approved 一律丢掉，
+        // 只有用户真的点了「批准」之后，才在重试时由这里补上。
+        const callArgs = { ...args }
+        delete callArgs.approved
+        if ('approved' in args) {
+          audit({ runId, event: 'approval_stripped', tool: name, note: '模型自带的 approved 标记已丢弃' })
+        }
+
         let output
         let isError = false
         try {
-          let result = await client.callTool({ name, arguments: args })
+          let result = await client.callTool({ name, arguments: callArgs })
           let raw = rawToolText(result)
 
           // MCP 侧判定「需要用户确认」：弹窗询问，批准后才带 approved=true 重试
@@ -214,7 +245,7 @@ export async function runAgent({
             onEvent({ type: 'approval_decided', tool: name, approved: decision.approved === true })
 
             if (decision.approved === true) {
-              result = await client.callTool({ name, arguments: { ...args, approved: true } })
+              result = await client.callTool({ name, arguments: { ...callArgs, approved: true } })
               raw = rawToolText(result)
               output = flattenToolResult(result)
               isError = result.isError === true

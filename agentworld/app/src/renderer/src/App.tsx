@@ -9,7 +9,7 @@ import { VmPanel } from '@/panels/VmPanel'
 import { ApprovalPanel } from '@/panels/ApprovalPanel'
 import { ApprovalDialog } from '@/components/ApprovalDialog'
 import type { DiffJump } from '@/panels/DiffPanel'
-import type { AgentPayload, ApprovalRecord, ApprovalRequest, DiffListResult } from './aw'
+import type { AgentPayload, ApprovalRecord, ApprovalRequest, DiffListResult, TransferProgress } from './aw'
 
 type TabKey = 'session' | 'diff' | 'browser' | 'vm' | 'approval'
 
@@ -32,6 +32,8 @@ export function App(): React.JSX.Element {
   const [diffList, setDiffList] = useState<DiffListResult | null>(null)
   const [diffActive, setDiffActive] = useState<string | null>(null)
   const [diffJump, setDiffJump] = useState<DiffJump | null>(null)
+  // M01：传输进度（上传/下载），由内核转发 MCP 通知得到
+  const [transfer, setTransfer] = useState<TransferProgress | null>(null)
   const seq = useRef(0)
 
   const nextId = useCallback((prefix: string) => {
@@ -86,6 +88,11 @@ export function App(): React.JSX.Element {
     return window.aw.onAgentEvent((payload: AgentPayload) => {
       if (payload.kind === 'event' && payload.event) {
         const ev = payload.event
+
+        if (ev.type === 'transfer_progress') {
+          setTransfer(ev)
+          return
+        }
 
         if (ev.type === 'tool_call') {
           setItems((prev) => [
@@ -146,6 +153,7 @@ export function App(): React.JSX.Element {
       if (!text.trim() || running) return
       setItems((prev) => [...prev, { kind: 'user', id: nextId('user'), text }])
       setRunning(true)
+      setTransfer(null)
       try {
         const res = await window.aw.agentRun(text)
         if ('error' in res) {
@@ -195,6 +203,7 @@ export function App(): React.JSX.Element {
             onSend={handleSend}
             changedPaths={changedPaths}
             onOpenPath={(path) => void openDiffPath(path)}
+            transfer={transfer}
           />
         )}
         {tab === 'diff' && (

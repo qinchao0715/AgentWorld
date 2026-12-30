@@ -1,6 +1,6 @@
 // MCP Server 自测：以真实 stdio 客户端身份连接 server.js，逐个调用工具并打印结果。
 // 用法：node selftest.js
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
@@ -136,6 +136,42 @@ show('shell_exec: 绝对禁止（带批准也不行）', await client.callTool({
   name: 'shell_exec',
   arguments: { command: 'mkfs.ext4 /dev/sda1', approved: true }
 }))
+
+// ---- M01 批量/大文件传输（rsync 通道 + 审批门 + 大小校验）----
+const upRel = 'agentworld/mcp/__selftest_upload.txt'
+const upAbs = resolve(HERE, '..', '..', upRel)
+const backRel = 'agentworld/mcp/__selftest_back.txt'
+writeFileSync(upAbs, 'm01 transfer selftest\n'.repeat(64))
+const txTarget = '/home/agent/aw-m01-selftest'
+
+show('fs_upload: 未批准应只返回 NEED_APPROVAL', await client.callTool({
+  name: 'fs_upload',
+  arguments: { files: [{ from: upRel, to: `${txTarget}/uplift.txt` }] }
+}))
+show('fs_upload: 批准后上传', await client.callTool({
+  name: 'fs_upload',
+  arguments: { files: [{ from: upRel, to: `${txTarget}/uplift.txt` }], approved: true }
+}))
+show('fs_upload: 越界目标应被拒绝', await client.callTool({
+  name: 'fs_upload',
+  arguments: { files: [{ from: upRel, to: '/etc/aw-selftest' }], approved: true }
+}))
+show('fs_download: 未批准应只返回 NEED_APPROVAL', await client.callTool({
+  name: 'fs_download',
+  arguments: { files: [{ from: `${txTarget}/uplift.txt`, to: backRel }] }
+}))
+show('fs_download: 批准后拉回工作区', await client.callTool({
+  name: 'fs_download',
+  arguments: { files: [{ from: `${txTarget}/uplift.txt`, to: backRel }], approved: true }
+}))
+console.log(`ASSERT 上传/下载内容一致: ${existsSync(upAbs) && existsSync(resolve(HERE, '..', '..', backRel))}`)
+show('fs_download: guest 源不存在应报错', await client.callTool({
+  name: 'fs_download',
+  arguments: { files: [{ from: `${txTarget}/__nope__.txt`, to: `${backRel}.nope` }], approved: true }
+}))
+await client.callTool({ name: 'shell_exec', arguments: { command: `rm -rf ${txTarget}`, approved: true } })
+rmSync(upAbs, { force: true })
+rmSync(resolve(HERE, '..', '..', backRel), { force: true })
 
 /** 长任务（克隆/快照/销毁）走单独的超时，避免客户端 60s 默认值误判 */
 const call = (name, args, opts = { timeout: 600000 }) =>

@@ -1,10 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDownToLine, ArrowUpToLine } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { cn } from '@/lib/utils'
+import type { TransferProgress } from '@/aw'
 
 export type TimelineItem =
   | { kind: 'user'; id: string; text: string }
@@ -26,6 +29,53 @@ interface Props {
   /** 当前工作区里真的有改动的文件；只有这些路径才做成可点击的跳转 */
   changedPaths: string[]
   onOpenPath: (path: string) => void
+  /** M01 传输进度（没有传输时为 null） */
+  transfer: TransferProgress | null
+}
+
+function fmtBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return '0 B'
+  if (n < 1024) return `${n} B`
+  const units = ['KB', 'MB', 'GB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(v >= 10 ? 0 : 1)} ${units[i]}`
+}
+
+/** M01：rsync 传输进度条（会话页底部常驻，跑完/失败后保留最终状态） */
+function TransferBar({ transfer }: { transfer: TransferProgress }): React.JSX.Element {
+  const up = transfer.direction === 'upload'
+  const pct = Math.max(0, Math.min(100, Math.round(transfer.pct)))
+  const state =
+    transfer.phase === 'done' ? '已完成' : transfer.phase === 'error' ? '失败' : up ? '上传中' : '下载中'
+  return (
+    <div className="border-t border-border bg-muted/30 px-4 py-2">
+      <div className="flex items-center gap-2 text-[11px]">
+        {up ? <ArrowUpToLine className="h-3 w-3" /> : <ArrowDownToLine className="h-3 w-3" />}
+        <span className="shrink-0">{up ? '上传到 guest' : '从 guest 下载'}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{transfer.file}</span>
+        <span className="shrink-0 font-mono">
+          {pct}% · {fmtBytes(transfer.sent)} / {fmtBytes(transfer.totalBytes)}
+        </span>
+      </div>
+      <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-border">
+        <div
+          className={cn(
+            'h-full transition-all',
+            transfer.phase === 'error' ? 'bg-destructive' : transfer.phase === 'done' ? 'bg-emerald-500' : 'bg-primary'
+          )}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <div className="mt-0.5 text-[10px] text-muted-foreground">
+        第 {transfer.index}/{transfer.files} 个文件 · {state}
+      </div>
+    </div>
+  )
 }
 
 function escapeRe(s: string): string {
@@ -84,7 +134,7 @@ const LinkedText = memo(function LinkedText({
   )
 })
 
-export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath }: Props): React.JSX.Element {
+export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath, transfer }: Props): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
@@ -161,6 +211,8 @@ export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath 
           <div ref={bottomRef} />
         </div>
       </ScrollArea>
+
+      {transfer && <TransferBar transfer={transfer} />}
 
       <div className="flex items-center gap-2 border-t border-border bg-card px-4 py-3">
         <Input

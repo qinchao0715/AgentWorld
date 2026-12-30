@@ -12,6 +12,20 @@ export type AgentEvent =
   | { type: 'tool_result'; name: string; output: string }
   | { type: 'tool_skipped'; name: string; args: Record<string, unknown> }
   | { type: 'assistant'; text: string }
+  | ({ type: 'transfer_progress' } & TransferProgress)
+
+/** M01：rsync 传输的实时进度（由 MCP 通知经内核转发） */
+export interface TransferProgress {
+  id: string
+  direction: 'upload' | 'download'
+  phase: 'start' | 'progress' | 'done' | 'error'
+  file: string
+  index: number
+  files: number
+  sent: number
+  totalBytes: number
+  pct: number
+}
 
 export interface AgentPayload {
   kind: 'event' | 'done' | 'error'

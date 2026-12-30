@@ -7,8 +7,8 @@
 // 通道：Windows 宿主 -> wsl.exe -> ssh(BatchMode) -> guest(agent@192.168.122.50) -> bash -s
 // 远程脚本一律经 stdin 传入，避免任何层级的引号/转义问题。
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, resolve, sep } from 'node:path'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -257,8 +257,153 @@ function runOnGuest(script, timeoutMs = DEFAULT_TIMEOUT) {
   })
 }
 
-// ---- 命令安全策略（简单白名单 + 危险模式黑名单）----
-// 定位：抵御模型/提示注入造成的「明显破坏性」操作，不是完整沙箱；真实隔离由 guest VM 提供。
+// ---- M01 批量/大文件传输（宿主工作区 ⇄ guest）----
+// 传输走 WSL 里的 rsync：宿主文件经 /mnt/c 暴露给 WSL，再由 WSL 用与 runOnGuest 同一把密钥 scp 到 guest。
+// 校验三道：宿主路径必须落在仓库内（复用 resolveRepoPath）、guest 路径必须落在 /home/<user> 或 /tmp、大小有上限。
+const TRANSFER_MAX_FILES = Number(process.env.AW_TRANSFER_MAX_FILES ?? 50)
+const TRANSFER_MAX_FILE_BYTES = Number(process.env.AW_TRANSFER_MAX_FILE_BYTES ?? 134217728)
+const TRANSFER_MAX_TOTAL_BYTES = Number(process.env.AW_TRANSFER_MAX_TOTAL_BYTES ?? 268435456)
+const TRANSFER_TIMEOUT_MS = Number(process.env.AW_TRANSFER_TIMEOUT ?? 600000)
+
+function fmtBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return '0 B'
+  if (n < 1024) return `${n} B`
+  const units = ['KB', 'MB', 'GB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(v >= 10 ? 0 : 1)} ${units[i]}`
+}
+
+/** 宿主 Windows 绝对路径 -> WSL 里的 /mnt/<盘符>/… */
+function toWslPath(absWin) {
+  const m = /^([A-Za-z]):[\\/](.*)$/.exec(absWin)
+  if (!m) throw new Error(`只支持 Windows 盘符路径：${absWin}`)
+  return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`
+}
+
+/** guest 目标路径护栏：必须绝对、无 ..、且落在 /home/<user> 或 /tmp 下 */
+function resolveGuestPath(raw) {
+  const p = String(raw ?? '')
+  if (!p.startsWith('/')) throw new Error(`guest 路径必须是绝对路径：${p || '(空)'}`)
+  if (p.includes('\u0000')) throw new Error('guest 路径含非法字符')
+  if (p.split('/').some((seg) => seg === '..')) throw new Error(`guest 路径不允许包含 ..：${p}`)
+  const roots = [`/home/${GUEST_USER}`, '/tmp']
+  if (!roots.some((r) => p === r || p.startsWith(r + '/'))) {
+    throw new Error(`guest 路径只允许在 ${roots.join(' 或 ')} 下：${p}`)
+  }
+  return p.replace(/\/+$/, '') || '/'
+}
+
+/** 在 WSL（不是 guest）里跑一段 bash，脚本走 stdin，避免 wsl.exe 的引号二次解析 */
+function runOnWsl(script, { timeoutMs = DEFAULT_TIMEOUT, onChunk } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn('wsl.exe', ['-d', WSL_DISTRO, '--', 'bash', '-s'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, timeoutMs)
+
+    child.stdout.on('data', (d) => {
+      const text = d.toString('utf8')
+      stdout += text
+      try {
+        onChunk?.(text)
+      } catch {
+        // 进度解析失败不影响传输本身
+      }
+    })
+    child.stderr.on('data', (d) => {
+      stderr += d.toString('utf8')
+    })
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      resolve({ code: -1, stdout, stderr: `${stderr}\nspawn 失败: ${err.message}`, timedOut })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code, stdout, stderr, timedOut })
+    })
+
+    child.stdin.end(script, 'utf8')
+  })
+}
+
+let wslHomeCache = null
+async function wslHome() {
+  if (wslHomeCache) return wslHomeCache
+  const r = await runOnWsl('printf %s "$HOME"', { timeoutMs: 15000 })
+  wslHomeCache = (r.stdout || '').trim() || '/root'
+  return wslHomeCache
+}
+
+/** rsync 的远程 shell：与本机 ssh 通道同一把密钥、同一组 BatchMode 选项 */
+async function rsyncRsh() {
+  const home = await wslHome()
+  const key = SSH_KEY.startsWith('~/') ? `${home}/${SSH_KEY.slice(2)}` : SSH_KEY
+  return [
+    'ssh',
+    `-i ${key}`,
+    '-o BatchMode=yes',
+    '-o StrictHostKeyChecking=accept-new',
+    '-o ConnectTimeout=8',
+    '-o ControlMaster=auto',
+    '-o ControlPath=/tmp/aw-ssh-%r@%h-%p',
+    '-o ControlPersist=600'
+  ].join(' ')
+}
+
+/** 一次的 rsync 传输：`rsync -a --info=progress2 源 目标`（源/目标已由调用方拼好并做引号处理） */
+async function rsyncOnce(src, dst, onChunk) {
+  const rsh = await rsyncRsh()
+  // --no-human-readable：进度里的字节数保持纯数字，便于解析（否则是 "11,370,496B" 这种）
+  const script = [
+    'set -o pipefail',
+    `export RSYNC_RSH=${q(rsh)}`,
+    `rsync -a --info=progress2 --no-human-readable --protect-args ${q(src)} ${q(dst)}`
+  ].join('\n')
+  return runOnWsl(script, { timeoutMs: TRANSFER_TIMEOUT_MS, onChunk })
+}
+
+/** 从 rsync --info=progress2 的输出里取最后一条「已传字节 + 百分比」（形如 "11206656B  33%"） */
+const RSYNC_PROGRESS_RE = /([\d,]+)\s*[A-Za-z]?\s+(\d{1,3})%/g
+function lastRsyncProgress(text) {
+  const tail = text.slice(-400)
+  let m
+  let last = null
+  RSYNC_PROGRESS_RE.lastIndex = 0
+  while ((m = RSYNC_PROGRESS_RE.exec(tail))) {
+    last = { sent: Number(m[1].replace(/,/g, '')), pct: Number(m[2]) }
+  }
+  return last
+}
+
+/** 把传输进度作为 MCP 通知推给客户端（agent-core 会转发到界面） */
+function emitTransfer(params) {
+  try {
+    server.server.notification({ method: 'notifications/aw-transfer', params })
+  } catch {
+    // 客户端不支持通知时静默忽略，不影响传输
+  }
+}
+
+function transferError(prefix, r) {
+  const why = r.timedOut ? '超时' : `code=${r.code}`
+  const detail = (r.stderr || r.stdout || '').trim().split('\n').slice(-3).join(' | ')
+  return `${prefix}（${why}）${detail ? `：${detail}` : ''}`
+}
+
+// ---- 命令安全策略（简单白名单 + 危险模式黑名单）----// 定位：抵御模型/提示注入造成的「明显破坏性」操作，不是完整沙箱；真实隔离由 guest VM 提供。
 const ALLOWED_COMMANDS = new Set([
   'ls', 'cat', 'echo', 'pwd', 'whoami', 'id', 'uname', 'df', 'du', 'free', 'ps', 'uptime',
   'date', 'mkdir', 'touch', 'cp', 'grep', 'find', 'head', 'tail', 'wc', 'sort', 'uniq',
@@ -787,6 +932,268 @@ server.registerTool(
 
     if (r.code !== 0) return textResult(`写入失败(code=${r.code}): ${r.stderr.trim() || '无输出'}`, true)
     return textResult(`已写入 ${path}（${r.stdout.trim()} 字节）`)
+  }
+)
+
+server.registerTool(
+  'fs_upload',
+  {
+    title: '批量上传文件到 guest',
+    description:
+      `把宿主工作区（仓库根内）的文件批量上传到 guest VM（${GUEST_USER}@${GUEST_IP}），走 rsync 增量传输并实时回传进度。` +
+      `单文件上限 ${fmtBytes(TRANSFER_MAX_FILE_BYTES)}、单次最多 ${TRANSFER_MAX_FILES} 个文件 / ${fmtBytes(TRANSFER_MAX_TOTAL_BYTES)}；` +
+      `guest 目标只允许落在 /home/${GUEST_USER} 或 /tmp 下。上传会改变 guest 状态，必须经用户批准（首次调用不带 approved 会返回 NEED_APPROVAL）。`,
+    inputSchema: {
+      files: z
+        .array(
+          z.object({
+            from: z.string().describe('宿主侧源文件，相对仓库根，例如 agentworld/mcp/server.js'),
+            to: z.string().describe(`guest 内目标绝对路径，位于 /home/${GUEST_USER} 或 /tmp 下`)
+          })
+        )
+        .min(1)
+        .max(TRANSFER_MAX_FILES)
+        .describe('要上传的文件列表（支持批量）'),
+      approved: z
+        .boolean()
+        .optional()
+        .describe('是否已获得用户对「写入 guest」的批准；只有上层确认后才能传 true')
+    }
+  },
+  async ({ files, approved }) => {
+    const started = Date.now()
+    if (!Array.isArray(files) || files.length === 0) return textResult('files 不能为空', true)
+    if (files.length > TRANSFER_MAX_FILES) return textResult(`一次最多上传 ${TRANSFER_MAX_FILES} 个文件`, true)
+
+    const plan = []
+    for (const item of files) {
+      let abs
+      let to
+      let size
+      try {
+        abs = resolveRepoPath(item?.from)
+        to = resolveGuestPath(item?.to)
+        const st = statSync(abs)
+        if (!st.isFile()) throw new Error(`不是普通文件：${item.from}`)
+        size = st.size
+      } catch (err) {
+        return textResult(`参数被拒绝：${err.message}`, true)
+      }
+      if (size > TRANSFER_MAX_FILE_BYTES) {
+        return textResult(`文件过大：${item.from} ${fmtBytes(size)}（单文件上限 ${fmtBytes(TRANSFER_MAX_FILE_BYTES)}）`, true)
+      }
+      plan.push({ wslSrc: toWslPath(abs), to, size })
+    }
+
+    const total = plan.reduce((acc, p) => acc + p.size, 0)
+    if (total > TRANSFER_MAX_TOTAL_BYTES) {
+      return textResult(`本次总量过大：${fmtBytes(total)}（单次上限 ${fmtBytes(TRANSFER_MAX_TOTAL_BYTES)}）`, true)
+    }
+
+    if (approved !== true) {
+      log({ tool: 'fs_upload', count: plan.length, totalBytes: total, decision: 'need_approval' })
+      const head = plan[0].to + (plan.length > 1 ? ' 等' : '')
+      return textResult(`NEED_APPROVAL: 上传 ${plan.length} 个文件（共 ${fmtBytes(total)}）到 guest → ${head}`, true)
+    }
+
+    const dirs = [...new Set(plan.map((p) => p.to.replace(/\/[^/]*$/, '') || '/'))]
+    const prep = await runOnGuest(
+      ['set -e', ...dirs.map((d) => `mkdir -p ${q(d)}`), `df -B1 --output=avail ${q(dirs[0])} | tail -n 1`].join('\n'),
+      20000
+    )
+    if (prep.code !== 0) {
+      log({ tool: 'fs_upload', decision: 'error', reason: 'mkdir/df 失败', code: prep.code })
+      return textResult(`准备 guest 目标目录失败：${(prep.stderr || prep.stdout).trim() || `code=${prep.code}`}`, true)
+    }
+    const avail = Number(prep.stdout.trim().split('\n').pop())
+    if (Number.isFinite(avail) && avail < total * 1.05) {
+      return textResult(`guest 空间不足：需要约 ${fmtBytes(total)}，可用仅 ${fmtBytes(avail)}`, true)
+    }
+
+    const txId = `up-${Date.now().toString(36)}`
+    const emit = (patch) => emitTransfer({ id: txId, direction: 'upload', files: plan.length, totalBytes: total, ...patch })
+    emit({ phase: 'start', index: 1, file: plan[0].to, sent: 0, pct: 0 })
+
+    let done = 0
+    for (let i = 0; i < plan.length; i++) {
+      const p = plan[i]
+      let lastEmit = 0
+      const r = await rsyncOnce(p.wslSrc, `${GUEST_USER}@${GUEST_IP}:${p.to}`, (chunk) => {
+        const prog = lastRsyncProgress(chunk)
+        if (!prog) return
+        const now = Date.now()
+        if (now - lastEmit < 120 && prog.pct < 100) return
+        lastEmit = now
+        const inFile = Math.min(p.size, Math.round((p.size * prog.pct) / 100))
+        emit({
+          phase: 'progress',
+          index: i + 1,
+          file: p.to,
+          sent: done + inFile,
+          pct: Math.min(99, Math.round(((done + inFile) / Math.max(total, 1)) * 100))
+        })
+      })
+      if (r.code !== 0) {
+        emit({ phase: 'error', index: i + 1, file: p.to, sent: done, pct: Math.round((done / Math.max(total, 1)) * 100) })
+        log({ tool: 'fs_upload', path: p.to, decision: 'error', code: r.code, ms: Date.now() - started })
+        return textResult(transferError(`上传失败：${p.to}`, r), true)
+      }
+      done += p.size
+      emit({ phase: 'progress', index: i + 1, file: p.to, sent: done, pct: Math.round((done / Math.max(total, 1)) * 100) })
+    }
+
+    // 大小校验：guest 侧实际字节数必须与宿主一致，不一致直接判失败
+    const verify = await runOnGuest(
+      ['set -e', ...plan.map((p) => `stat -c%s ${q(p.to)}`)].join('\n'),
+      20000
+    )
+    if (verify.code !== 0) {
+      return textResult(`上传后校验失败：${(verify.stderr || verify.stdout).trim() || `code=${verify.code}`}`, true)
+    }
+    const sizes = verify.stdout.trim().split('\n').map((s) => Number(s.trim()))
+    const bad = plan.filter((p, i) => sizes[i] !== p.size)
+    if (bad.length > 0) {
+      emit({ phase: 'error', index: plan.length, file: bad[0].to, sent: done, pct: 100 })
+      return textResult(`上传后大小不一致：${bad.map((p) => p.to).join(', ')}`, true)
+    }
+
+    emit({ phase: 'done', index: plan.length, file: plan[plan.length - 1].to, sent: total, pct: 100 })
+    log({ tool: 'fs_upload', count: plan.length, totalBytes: total, ms: Date.now() - started })
+    const ms = Date.now() - started
+    return textResult(
+      `已上传 ${plan.length} 个文件，共 ${fmtBytes(total)}，用时 ${(ms / 1000).toFixed(1)}s：\n` +
+        plan.map((p) => `- ${p.to}（${fmtBytes(p.size)}）`).join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'fs_download',
+  {
+    title: '从 guest 批量下载文件到工作区',
+    description:
+      `把 guest VM（${GUEST_USER}@${GUEST_IP}）内的文件批量拉回宿主工作区（仓库根内路径），走 rsync 并实时回传进度。` +
+      `单次最多 ${TRANSFER_MAX_FILES} 个文件 / ${fmtBytes(TRANSFER_MAX_TOTAL_BYTES)}；源只允许在 /home/${GUEST_USER} 或 /tmp 下。` +
+      `下载会写入工作区（改动会出现在 Diff 页），必须经用户批准（首次调用不带 approved 会返回 NEED_APPROVAL）。`,
+    inputSchema: {
+      files: z
+        .array(
+          z.object({
+            from: z.string().describe(`guest 内源绝对路径，位于 /home/${GUEST_USER} 或 /tmp 下`),
+            to: z.string().describe('宿主侧目标路径，相对仓库根，例如 agentworld/tmp/report.txt')
+          })
+        )
+        .min(1)
+        .max(TRANSFER_MAX_FILES)
+        .describe('要下载的文件列表（支持批量）'),
+      approved: z.boolean().optional().describe('是否已获得用户对「写入工作区」的批准')
+    }
+  },
+  async ({ files, approved }) => {
+    const started = Date.now()
+    if (!Array.isArray(files) || files.length === 0) return textResult('files 不能为空', true)
+    if (files.length > TRANSFER_MAX_FILES) return textResult(`一次最多下载 ${TRANSFER_MAX_FILES} 个文件`, true)
+
+    const plan = []
+    for (const item of files) {
+      let from
+      let abs
+      try {
+        from = resolveGuestPath(item?.from)
+        abs = resolveRepoPath(item?.to)
+      } catch (err) {
+        return textResult(`参数被拒绝：${err.message}`, true)
+      }
+      plan.push({ from, abs })
+    }
+
+    // 先问 guest 要大小：既做上限校验，也给审批弹窗一个准确的体积
+    const sizeCmd = ['set -e', ...plan.map((p) => `stat -c%s ${q(p.from)}`)].join('\n')
+    const statR = await runOnGuest(sizeCmd, 20000)
+    if (statR.code !== 0) {
+      log({ tool: 'fs_download', decision: 'error', reason: 'stat 失败', code: statR.code })
+      return textResult(`guest 源文件不可读：${(statR.stderr || statR.stdout).trim() || `code=${statR.code}`}`, true)
+    }
+    const sizes = statR.stdout.trim().split('\n').map((s) => Number(s.trim()))
+    for (let i = 0; i < plan.length; i++) {
+      plan[i].size = sizes[i] ?? 0
+      if (!Number.isFinite(plan[i].size)) return textResult(`读不到文件大小：${plan[i].from}`, true)
+      if (plan[i].size > TRANSFER_MAX_FILE_BYTES) {
+        return textResult(`文件过大：${plan[i].from} ${fmtBytes(plan[i].size)}（单文件上限 ${fmtBytes(TRANSFER_MAX_FILE_BYTES)}）`, true)
+      }
+    }
+    const total = plan.reduce((acc, p) => acc + p.size, 0)
+    if (total > TRANSFER_MAX_TOTAL_BYTES) {
+      return textResult(`本次总量过大：${fmtBytes(total)}（单次上限 ${fmtBytes(TRANSFER_MAX_TOTAL_BYTES)}）`, true)
+    }
+
+    if (approved !== true) {
+      log({ tool: 'fs_download', count: plan.length, totalBytes: total, decision: 'need_approval' })
+      return textResult(
+        `NEED_APPROVAL: 从 guest 下载 ${plan.length} 个文件（共 ${fmtBytes(total)}）到工作区 → ${plan[0].abs}`,
+        true
+      )
+    }
+
+    const txId = `down-${Date.now().toString(36)}`
+    const emit = (patch) => emitTransfer({ id: txId, direction: 'download', files: plan.length, totalBytes: total, ...patch })
+    emit({ phase: 'start', index: 1, file: plan[0].from, sent: 0, pct: 0 })
+
+    // 先落到宿主临时目录，校验通过再搬进工作区，避免半截文件出现在 Diff 里
+    const stageDir = join(tmpdir(), 'aw-transfer', txId)
+    mkdirSync(stageDir, { recursive: true })
+
+    let done = 0
+    for (let i = 0; i < plan.length; i++) {
+      const p = plan[i]
+      const stage = join(stageDir, basename(p.from) || `file-${i}`)
+      let lastEmit = 0
+      const r = await rsyncOnce(`${GUEST_USER}@${GUEST_IP}:${p.from}`, toWslPath(stage), (chunk) => {
+        const prog = lastRsyncProgress(chunk)
+        if (!prog) return
+        const now = Date.now()
+        if (now - lastEmit < 120 && prog.pct < 100) return
+        lastEmit = now
+        const inFile = Math.min(p.size, Math.round((p.size * prog.pct) / 100))
+        emit({
+          phase: 'progress',
+          index: i + 1,
+          file: p.from,
+          sent: done + inFile,
+          pct: Math.min(99, Math.round(((done + inFile) / Math.max(total, 1)) * 100))
+        })
+      })
+      if (r.code !== 0) {
+        emit({ phase: 'error', index: i + 1, file: p.from, sent: done, pct: Math.round((done / Math.max(total, 1)) * 100) })
+        log({ tool: 'fs_download', path: p.from, decision: 'error', code: r.code, ms: Date.now() - started })
+        return textResult(transferError(`下载失败：${p.from}`, r), true)
+      }
+
+      mkdirSync(dirname(p.abs), { recursive: true })
+      try {
+        renameSync(stage, p.abs)
+      } catch {
+        copyFileSync(stage, p.abs)
+        rmSync(stage, { force: true })
+      }
+
+      const got = statSync(p.abs).size
+      if (got !== p.size) {
+        emit({ phase: 'error', index: i + 1, file: p.from, sent: done, pct: Math.round((done / Math.max(total, 1)) * 100) })
+        return textResult(`下载后大小不一致：${p.abs}（期望 ${p.size}，实际 ${got}）`, true)
+      }
+      done += p.size
+      emit({ phase: 'progress', index: i + 1, file: p.from, sent: done, pct: Math.round((done / Math.max(total, 1)) * 100) })
+    }
+    rmSync(stageDir, { recursive: true, force: true })
+
+    emit({ phase: 'done', index: plan.length, file: plan[plan.length - 1].from, sent: total, pct: 100 })
+    log({ tool: 'fs_download', count: plan.length, totalBytes: total, ms: Date.now() - started })
+    const ms = Date.now() - started
+    return textResult(
+      `已下载 ${plan.length} 个文件，共 ${fmtBytes(total)}，用时 ${(ms / 1000).toFixed(1)}s：\n` +
+        plan.map((p) => `- ${p.abs}（${fmtBytes(p.size)}）`).join('\n')
+    )
   }
 )
 
