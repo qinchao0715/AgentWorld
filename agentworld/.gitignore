@@ -27,6 +27,8 @@ build/
 *.key
 *.pem
 docker/litellm/.env
+# 网络诊断时导出的本机证书（含中间拦截根证书），只留本地供排查用
+runtime/certs/
 
 # 运行时杂项
 *.qcow2
