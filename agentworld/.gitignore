@@ -16,6 +16,9 @@ dist/
 out/
 build/
 .pnpm-store/
+# 例外：客户端的打包资源（图标）必须入库，否则打出来的包会退化成 Electron 默认图标
+!app/build/
+!app/build/**
 
 # 密钥：任何情况下不得入库
 .env

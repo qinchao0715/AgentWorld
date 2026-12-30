@@ -1,6 +1,6 @@
 {
   "name": "agentworld",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "AgentWorld 桌面客户端（Electron + TypeScript 薄编排层）",
   "author": "AgentWorld",

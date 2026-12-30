@@ -1,8 +1,9 @@
 # Windows 安装包配置（electron-builder）
-# 只做 NSIS x64 安装包；不签名、不发 Release（--publish never 在命令里显式给）。
+# 产品名走中文「智能体世界」（写入 exe 属性与开始菜单），可执行文件/安装包保持英文 AgentWorld。
+# 不签名：没有证书，electron-builder 会跳过签名，但保留 rcedit（图标与版本属性）。
 appId: com.agentworld.desktop
-productName: AgentWorld
-copyright: AgentWorld
+productName: 智能体世界
+copyright: Copyright © 2026 AgentWorld
 
 directories:
   # 产物落在 app/dist（agentworld/.gitignore 已忽略 dist/，不会污染工作区）
@@ -96,8 +97,12 @@ win:
     - target: nsis
       arch:
         - x64
-  # 不加签名证书：跳过 rcedit/签名这一步，也避免联网拉 winCodeSign
-  signAndEditExecutable: false
+  # 图标：build/icon.ico（16/24/32/48/64/128/256 多尺寸，纯自绘矢量光栅化）
+  icon: build/icon.ico
+  # 可执行文件保持英文名，避免安装目录/命令行出现中文路径
+  executableName: AgentWorld
+  # 不加签名证书：不配置证书即可，electron-builder 会跳过签名；
+  # 但保留 rcedit（图标、ProductName/CompanyName/Copyright 等属性）
 
 nsis:
   oneClick: true
@@ -105,7 +110,11 @@ nsis:
   allowElevation: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: AgentWorld
-  # 卸载时保留用户数据（logs/checkpoints）；本轮验收会手动清理
+  shortcutName: 智能体世界
+  # 安装包/卸载器也用同一套图标
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  # 卸载时保留用户数据（logs/checkpoints）；验收时会手动清理
   deleteAppDataOnUninstall: false
-  artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+  # 发布资产名保持 ASCII，便于 gh release upload 与下载
+  artifactName: AgentWorld-Setup-${version}-${arch}.${ext}
