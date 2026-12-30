@@ -9,12 +9,27 @@
 //
 // 结果写入 agentworld/eval/results/run-<时间戳>.jsonl，并在控制台打印汇总。
 // 前提：模板盘已就绪（runtime/vm-template/make-golden.sh），WSL 内 libvirt 正常。
+//
+// 两类场景：
+//   kind: 'shell'（默认）——setup/参考解/check 全部在 guest 内跑；
+//   kind: 'ui'——页面由**宿主**的临时 http 服务提供（guest 网段宿主不可达），参考解用
+//   browser-cdp.js 直接操作客户端内置浏览器，verify 在宿主侧断言页面/服务端状态，
+//   必要时可用 ctx.ssh 到 guest 里取/写文件（跨环境任务）。VM 仍按同一不变量克隆→销毁。
+//   前提：Electron 客户端在跑（默认 CDP 9222）。
 import { spawn } from 'node:child_process'
 import { mkdirSync, appendFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { scenarios } from './scenarios.mjs'
+import {
+  callApp,
+  navigate as browserNavigate,
+  readText as browserReadText,
+  click as browserClick,
+  typeText as browserTypeText
+} from '../mcp/browser-cdp.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const VM_TEMPLATE = join(HERE, '..', 'runtime', 'vm-template')
@@ -117,6 +132,119 @@ const tail = (text, n = 800) => {
   return t.length > n ? `…${t.slice(-n)}` : t
 }
 
+// ---- M07-C：操作界面（kind: 'ui'）场景的宿主侧支撑 ----
+// 为什么页面放在宿主：guest 在 WSL 的 NAT 网段里（192.168.122.0/24），宿主的 Electron
+// 内置浏览器根本路由不到 guest 的端口；所以界面类场景由评测器自己起一个 127.0.0.1 的
+// 临时站点，VM 仍按同一不变量克隆/销毁（setup 准备 guest 侧文件、check 校验 guest 侧结果）。
+const CDP_PORT = process.env.AW_CDP_PORT ?? '9222'
+
+/** CDP 可达性：界面类场景需要客户端在跑（不可达就判失败，不静默跳过） */
+async function cdpReachable() {
+  try {
+    const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(3000) })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 起一个只服务本场景的临时站点：
+ * - GET 任意路径 → 场景页面（`sc.page`，字符串或 `(state) => html`）
+ * - `sc.api` 里的 `{ method, path, handle({body, query, state}) }` 负责处理提交并累积 state
+ * 端口交给系统分配，避免与别的评测进程/自测撞车。
+ */
+function startSite(sc) {
+  const state = { gets: [], posts: [] }
+  const server = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (d) => chunks.push(d))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8')
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const api = (sc.api ?? []).find((a) => a.method === req.method && a.path === u.pathname)
+
+      if (api) {
+        let out
+        try {
+          out = api.handle({ body, query: u.searchParams, state }) ?? {}
+        } catch (e) {
+          out = { status: 500, json: { error: String(e?.message ?? e) } }
+        }
+        const isJson = out.json !== undefined
+        res.writeHead(out.status ?? 200, {
+          'content-type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+          'cache-control': 'no-store'
+        })
+        return res.end(isJson ? JSON.stringify(out.json) : String(out.body ?? 'ok'))
+      }
+
+      if (req.method === 'GET') {
+        state.gets.push(u.pathname)
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        return res.end(typeof sc.page === 'function' ? sc.page(state) : sc.page)
+      }
+
+      res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('method not allowed')
+    })
+  })
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port
+      resolve({ server, state, port, url: `http://127.0.0.1:${port}/`, tab: `127.0.0.1:${port}` })
+    })
+  })
+}
+
+/** 参考解/断言共用的小工具集：动作全部打到本场景那个标签上 */
+function makeUiCtx({ site, ssh }) {
+  const tab = site.tab
+  return {
+    url: site.url,
+    state: site.state,
+    ssh,
+    navigate: (target = site.url) => browserNavigate({ url: target, tab }),
+    text: (selector, maxChars = 4000) => browserReadText({ selector, tab, maxChars }),
+    page: (maxChars = 8000) => browserReadText({ tab, maxChars }),
+    click: (selector) => browserClick({ selector, tab }),
+    type: (selector, text) => browserTypeText({ selector, text, tab }),
+    wait: (ms = 300) => new Promise((r) => setTimeout(r, ms))
+  }
+}
+
+/** 界面类场景的一步：开标签 → 参考解/Agent → 宿主侧断言 → 关标签 */
+async function runUiStep(sc, mode, opts, ip, rec) {
+  const site = await startSite(sc)
+  let tabId = null
+  try {
+    const t = await callApp(`window.aw.tabCreate(${JSON.stringify(site.url)})`)
+    if (!t?.id) throw new Error(`创建浏览器标签失败：${JSON.stringify(t)}`)
+    tabId = t.id
+    await new Promise((r) => setTimeout(r, 800))
+
+    const ctx = makeUiCtx({ site, ssh: (script, ms) => sshExec(ip, script, ms) })
+
+    if (mode === 'reference') {
+      await sc.ref(ctx)
+    } else {
+      const prompt = typeof sc.prompt === 'function' ? sc.prompt(site.url) : sc.prompt
+      const a = await runAgent(ip, prompt, opts.model)
+      rec.agentExit = a.code
+      rec.agentOutput = tail(a.stdout + a.stderr, 2000)
+    }
+
+    const v = (await sc.verify(ctx)) ?? {}
+    rec.uiCheck = { ok: v.ok === true, detail: v.detail ?? '' }
+    return rec.uiCheck
+  } finally {
+    if (tabId) await callApp(`window.aw.tabClose(${JSON.stringify(tabId)})`).catch(() => {})
+    site.server.close()
+  }
+}
+
 async function destroyVm(name) {
   // 不存在时脚本会非 0 退出，这里只做尽力清理
   // --purge --yes：评测 VM 是一次性的，不留归档，避免 results 反复跑把磁盘堆满
@@ -146,9 +274,10 @@ async function runAgent(ip, prompt, model) {
 }
 
 async function runScenario(sc, mode, opts) {
+  const kind = sc.kind ?? 'shell'
   const vmName = `eval-${sc.id}`
   const startedAt = Date.now()
-  const rec = { id: sc.id, title: sc.title, mode, vm: vmName, pass: false }
+  const rec = { id: sc.id, title: sc.title, kind, mode, vm: vmName, pass: false }
 
   try {
     await destroyVm(vmName) // 清理上次残留，失败忽略
@@ -167,7 +296,21 @@ async function runScenario(sc, mode, opts) {
       return rec
     }
 
-    if (mode === 'reference') {
+    let uiOk = true
+    if (kind === 'ui') {
+      try {
+        const r = await runUiStep(sc, mode, opts, c.ip, rec)
+        uiOk = r.ok
+        if (!r.ok) {
+          rec.error = '界面校验未通过'
+          rec.detail = r.detail
+        }
+      } catch (e) {
+        uiOk = false
+        rec.error = '界面执行失败'
+        rec.detail = String(e?.message ?? e)
+      }
+    } else if (mode === 'reference') {
       const ref = await sshExec(c.ip, wrapSetup(sc.workdir, sc.reference), 90000)
       if (ref.code !== 0) {
         rec.error = '参考解执行失败'
@@ -183,7 +326,7 @@ async function runScenario(sc, mode, opts) {
     const chk = await sshExec(c.ip, wrapCheck(sc.workdir, sc.check), 90000)
     rec.checkExit = chk.code
     rec.checkOutput = tail(chk.stdout + chk.stderr, 400)
-    rec.pass = chk.code === 0
+    rec.pass = uiOk && chk.code === 0
   } catch (e) {
     rec.error = String(e?.message ?? e)
   } finally {
@@ -206,6 +349,16 @@ async function main() {
   mkdirSync(RESULTS_DIR, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const resultFile = join(RESULTS_DIR, `run-${stamp}.jsonl`)
+
+  // 界面类场景要操作客户端内置浏览器：先探一次，不可达直接拦下，避免逐个白跑克隆
+  const uiCount = selected.filter((s) => (s.kind ?? 'shell') === 'ui').length
+  if (uiCount > 0 && !(await cdpReachable())) {
+    console.error(
+      `选中了 ${uiCount} 个界面类场景，但内置浏览器调试端口 ${CDP_PORT} 不可达。\n` +
+        '请先在宿主启动 Electron 客户端（默认会开 CDP），或改用 --only 只跑 shell 场景。'
+    )
+    process.exit(2)
+  }
 
   const modes = opts.mode === 'both' ? ['reference', 'agent'] : [opts.mode]
   console.log(`评测开始：${selected.length} 个场景 × ${modes.join('/')}，结果写入 ${resultFile}\n`)

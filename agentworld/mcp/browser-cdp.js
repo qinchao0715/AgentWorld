@@ -198,10 +198,11 @@ async function waitComplete(session, timeoutMs) {
 }
 
 /**
- * 在客户端主界面（渲染层）求值：只用来让客户端把浏览器视图临时上屏/还原，
+ * 在客户端主界面（渲染层）求值：让客户端把浏览器视图临时上屏/还原，
+ * 以及开/关标签（`window.aw.tabCreate` / `tabClose`，评测器也复用这两个）。
  * 不在里面跑任何页面逻辑（标签页自己走上面的 page 会话）。
  */
-async function callApp(expression) {
+export async function callApp(expression) {
   const all = await cdpHttp('/json/list')
   const app = (Array.isArray(all) ? all : []).find(
     (t) => t && t.type === 'page' && String(t.url ?? '').includes(APP_PAGE_MARK)
