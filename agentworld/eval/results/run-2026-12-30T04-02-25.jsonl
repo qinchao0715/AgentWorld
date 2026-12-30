@@ -1,0 +1,2 @@
+{"id":"bash-log-rotate","title":"修日志轮转脚本","kind":"shell","mode":"reference","vm":"eval-bash-log-rotate","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":151267}
+{"id":"ui-calc","title":"界面：用计算器页面算出 42+8","kind":"ui","mode":"reference","vm":"eval-ui-calc","pass":true,"ip":"192.168.122.101","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":184852}

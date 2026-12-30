@@ -1,0 +1,12 @@
+{"id":"hello-file","title":"创建指定内容的文件","kind":"shell","mode":"reference","vm":"eval-hello-file","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":159120}
+{"id":"py-sum-fix","title":"修复 Python 加法函数","kind":"shell","mode":"reference","vm":"eval-py-sum-fix","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":156535}
+{"id":"log-count","title":"统计日志中的错误行数","kind":"shell","mode":"reference","vm":"eval-log-count","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":157858}
+{"id":"json-edit","title":"修改 JSON 字段","kind":"shell","mode":"reference","vm":"eval-json-edit","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":152697}
+{"id":"csv-sum","title":"CSV 列求和","kind":"shell","mode":"reference","vm":"eval-csv-sum","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":155678}
+{"id":"tar-extract","title":"解压归档","kind":"shell","mode":"reference","vm":"eval-tar-extract","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":270530}
+{"id":"dedup-sort","title":"去重并排序","kind":"shell","mode":"reference","vm":"eval-dedup-sort","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":149106}
+{"id":"replace-port","title":"修改配置文件端口","kind":"shell","mode":"reference","vm":"eval-replace-port","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":354896}
+{"id":"find-max","title":"找出一列数字的最大值","kind":"shell","mode":"reference","vm":"eval-find-max","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":151562}
+{"id":"base64-decode","title":"解码 base64 文本","kind":"shell","mode":"reference","vm":"eval-base64-decode","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":147989}
+{"id":"grep-extract","title":"提取日志中的错误请求","kind":"shell","mode":"reference","vm":"eval-grep-extract","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":147983}
+{"id":"mkdir-structure","title":"创建目录结构并写文件","kind":"shell","mode":"reference","vm":"eval-mkdir-structure","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":149422}

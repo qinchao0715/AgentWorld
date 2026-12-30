@@ -1,0 +1,12 @@
+{"id":"py-bugfix-unittest","title":"修缺陷让单测全绿（多文件包）","kind":"shell","mode":"reference","vm":"eval-py-bugfix-unittest","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":157905}
+{"id":"py-cli-args","title":"修 CLI 参数类型缺陷","kind":"shell","mode":"reference","vm":"eval-py-cli-args","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":157916}
+{"id":"py-csv-report","title":"按 region 汇总 CSV 出报告","kind":"shell","mode":"reference","vm":"eval-py-csv-report","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":158908}
+{"id":"py-jsonl-clean","title":"清洗 JSONL（丢坏行 / 去重 / 排序）","kind":"shell","mode":"reference","vm":"eval-py-jsonl-clean","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":155599}
+{"id":"bash-log-rotate","title":"修日志轮转脚本","kind":"shell","mode":"reference","vm":"eval-bash-log-rotate","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":156602}
+{"id":"py-stacktrace-fix","title":"按 traceback 修空输入崩溃","kind":"shell","mode":"reference","vm":"eval-py-stacktrace-fix","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":151746}
+{"id":"py-import-package","title":"修包的导入方式（python -m）","kind":"shell","mode":"reference","vm":"eval-py-import-package","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":148690}
+{"id":"py-config-merge","title":"修配置深合并","kind":"shell","mode":"reference","vm":"eval-py-config-merge","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":150747}
+{"id":"sqlite-topn","title":"SQLite 分组聚合取 Top 2","kind":"shell","mode":"reference","vm":"eval-sqlite-topn","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":153248}
+{"id":"git-revert-file","title":"把误改的文件恢复到最后一次提交","kind":"shell","mode":"reference","vm":"eval-git-revert-file","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":153302}
+{"id":"py-retry-unittest","title":"修重试逻辑（单测驱动）","kind":"shell","mode":"reference","vm":"eval-py-retry-unittest","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":151422}
+{"id":"py-wordcount-report","title":"生成文本统计报告（严格格式）","kind":"shell","mode":"reference","vm":"eval-py-wordcount-report","pass":true,"ip":"192.168.122.102","checkExit":0,"checkOutput":"OK","ms":149413}

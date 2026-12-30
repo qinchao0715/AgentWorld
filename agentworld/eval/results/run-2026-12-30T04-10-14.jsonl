@@ -1,0 +1,8 @@
+{"id":"ui-form-submit","title":"界面：填写并提交工单表单","kind":"ui","mode":"reference","vm":"eval-ui-form-submit","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":289004}
+{"id":"ui-todo-toggle","title":"界面：勾选检查单前两项","kind":"ui","mode":"reference","vm":"eval-ui-todo-toggle","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":290914}
+{"id":"ui-filter-table","title":"界面：用搜索框过滤表格","kind":"ui","mode":"reference","vm":"eval-ui-filter-table","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":149337}
+{"id":"ui-wizard","title":"界面：三步向导建项目","kind":"ui","mode":"reference","vm":"eval-ui-wizard","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":174244}
+{"id":"ui-calc","title":"界面：用计算器页面算出 42+8","kind":"ui","mode":"reference","vm":"eval-ui-calc","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":186544}
+{"id":"ui-login","title":"界面：先试错再登录成功","kind":"ui","mode":"reference","vm":"eval-ui-login","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":282890}
+{"id":"ui-read-config-to-guest","title":"界面+任务机：读页面配置落到 guest 文件","kind":"ui","mode":"reference","vm":"eval-ui-read-config-to-guest","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":152998}
+{"id":"ui-form-validate","title":"界面：表单校验失败后修正再提交","kind":"ui","mode":"reference","vm":"eval-ui-form-validate","pass":true,"ip":"192.168.122.103","uiCheck":{"ok":true,"detail":""},"checkExit":0,"checkOutput":"OK","ms":163524}
