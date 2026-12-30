@@ -3,9 +3,9 @@ import { join, resolve, sep } from 'node:path'
 
 import { simpleGit } from 'simple-git'
 
-// M03 的数据来源：AgentWorld 仓库本身（基线提交 a25d29d 之后的所有改动都能被看到）。
+// M03 的数据来源：AgentWorld 仓库本身（基线提交之后的所有改动都能被看到）。
 // 主进程只负责「读」，不写任何文件。
-const REPO_ROOT = process.env.AW_REPO_ROOT ?? resolve(__dirname, '../../..')
+const FALLBACK_ROOT = process.env.AW_REPO_ROOT ?? resolve(__dirname, '../../..')
 const MAX_FILE_BYTES = 512 * 1024
 
 export interface ChangedFile {
@@ -22,15 +22,30 @@ export interface FileDiff {
   truncated: boolean
 }
 
-function git() {
-  return simpleGit({ baseDir: REPO_ROOT, maxConcurrentProcesses: 1 })
+function git(baseDir = FALLBACK_ROOT) {
+  return simpleGit({ baseDir, maxConcurrentProcesses: 1 })
+}
+
+// 仓库根必须从 git 自己问出来：打包后 __dirname 指向 out/main，按相对层级猜会偏
+// （实测偏到 agentworld/，于是 "agentworld/eval/run.js" 被拼成 agentworld/agentworld/… 读不到 → 误判「已删除」）
+let rootCache: string | null = null
+async function repoRoot(): Promise<string> {
+  if (rootCache) return rootCache
+  if (process.env.AW_REPO_ROOT) {
+    rootCache = process.env.AW_REPO_ROOT
+    return rootCache
+  }
+  const top = (await git().revparse(['--show-toplevel'])).trim()
+  rootCache = top || FALLBACK_ROOT
+  return rootCache
 }
 
 export async function listChangedFiles(): Promise<{ root: string; files: ChangedFile[] } | { error: string }> {
   try {
-    const status = await git().status()
+    const root = await repoRoot()
+    const status = await git(root).status()
     return {
-      root: REPO_ROOT,
+      root,
       files: status.files.map((f) => ({
         path: f.path,
         index: f.index,
@@ -45,15 +60,22 @@ export async function listChangedFiles(): Promise<{ root: string; files: Changed
 export async function readFileDiff(relPath: string): Promise<FileDiff | { error: string }> {
   if (typeof relPath !== 'string' || !relPath.trim()) return { error: '路径为空' }
 
-  const abs = resolve(join(REPO_ROOT, relPath))
+  let root: string
+  try {
+    root = await repoRoot()
+  } catch (err) {
+    return { error: `定位仓库根失败：${(err as Error).message}` }
+  }
+
+  const abs = resolve(join(root, relPath))
   // 越界防护：只允许读仓库内的文件
-  if (!abs.startsWith(resolve(REPO_ROOT) + sep)) return { error: '路径越界，拒绝读取' }
+  if (!abs.startsWith(resolve(root) + sep)) return { error: '路径越界，拒绝读取' }
 
   let original = ''
   try {
-    original = await git().show([`HEAD:${relPath}`])
+    original = await git(root).show([`HEAD:${relPath}`])
   } catch {
-    // 新增文件：HEAD 里没有，原侧留空
+    // 新增（未跟踪）文件：HEAD 里没有，原侧留空
     original = ''
   }
 

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { MonacoDiff, type DiffMode } from '@/components/MonacoDiff'
+import { MonacoDiff, type DiffMode, type DiffStats, type MonacoDiffHandle } from '@/components/MonacoDiff'
 import { cn } from '@/lib/utils'
 import type { ChangedFile, DiffListResult, FileDiff } from '@/aw'
 
@@ -20,6 +20,8 @@ export function DiffPanel(): React.JSX.Element {
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [mode, setMode] = useState<DiffMode>('side')
   const [loading, setLoading] = useState(false)
+  const [stats, setStats] = useState<DiffStats>({ count: 0, index: -1 })
+  const diffRef = useRef<MonacoDiffHandle | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -49,6 +51,7 @@ export function DiffPanel(): React.JSX.Element {
       return
     }
     let cancelled = false
+    setStats({ count: 0, index: -1 })
     void window.aw.diffFile(active).then((result) => {
       if (!cancelled) setDiff(result)
     })
@@ -58,6 +61,7 @@ export function DiffPanel(): React.JSX.Element {
   }, [active])
 
   const files = list?.files ?? []
+  const ready = !!diff && diff.path === active && !diff.error
 
   return (
     <div className="flex h-full">
@@ -100,7 +104,32 @@ export function DiffPanel(): React.JSX.Element {
           <span className="truncate font-mono text-xs">{active ?? '未选择文件'}</span>
           {diff?.truncated && <Badge variant="secondary">已截断</Badge>}
           {diff?.deleted && <Badge variant="destructive">已删除</Badge>}
-          <div className="ml-auto flex gap-1">
+          <div className="ml-auto flex items-center gap-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => diffRef.current?.goTo(-1)}
+              disabled={!ready || stats.count === 0}
+            >
+              上一处
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => diffRef.current?.goTo(1)}
+              disabled={!ready || stats.count === 0}
+            >
+              下一处
+            </Button>
+            <span className="px-1 text-[10px] text-muted-foreground">
+              {!ready
+                ? '载入中…'
+                : stats.count === 0
+                  ? '无差异'
+                  : stats.index < 0
+                    ? `共 ${stats.count} 处`
+                    : `${stats.index + 1}/${stats.count} 处`}
+            </span>
             <Button
               size="sm"
               variant={mode === 'side' ? 'secondary' : 'ghost'}
@@ -126,11 +155,16 @@ export function DiffPanel(): React.JSX.Element {
           {!diff?.error && active && diff && diff.path === active && (
             <MonacoDiff
               key={diff.path}
+              ref={diffRef}
               path={diff.path}
               original={diff.original}
               modified={diff.modified}
               mode={mode}
+              onStats={setStats}
             />
+          )}
+          {!diff?.error && active && diff && diff.path === active && !diff.deleted && !diff.original && !diff.modified && (
+            <p className="p-3 text-xs text-muted-foreground">该文件没有可展示的文本内容（可能是空文件或二进制文件）。</p>
           )}
         </div>
       </section>

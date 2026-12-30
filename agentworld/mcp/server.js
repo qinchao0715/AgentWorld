@@ -1,17 +1,22 @@
 // AgentWorld MCP Server（stdio）
 // 架构红线：本进程运行在宿主侧，只负责「把受控工具调用翻译成 guest 内的操作」。
 // 所有命令/文件操作的最终执行体都在 guest VM 内，宿主不做任何业务执行。
+// 例外（有意为之）：web_fetch 在宿主侧发起 HTTP 读取——guest 里的网络路径受限，
+// 让 Agent「读网页」只能走宿主；该工具只做公网只读抓取，且拒绝本机/私有网段地址。
 //
 // 通道：Windows 宿主 -> wsl.exe -> ssh(BatchMode) -> guest(agent@192.168.122.50) -> bash -s
 // 远程脚本一律经 stdin 传入，避免任何层级的引号/转义问题。
-import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
+
+import { decodeEntities as decodeHtmlEntities } from './html-entities.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const LOG_DIR = join(HERE, '..', 'logs')
@@ -24,6 +29,133 @@ const SSH_KEY = process.env.AW_SSH_KEY ?? '~/.ssh/id_ed25519_aw'
 const DEFAULT_TIMEOUT = Number(process.env.AW_EXEC_TIMEOUT ?? 30000)
 
 const MAX_READ_BYTES = 262144
+const MAX_REPO_BYTES = 204800
+const REPO_ROOT = process.env.AW_REPO_ROOT ?? join(HERE, '..', '..')
+
+/**
+ * 写后校验：语法坏掉的文件一律拒绝并回滚。
+ * - .js/.mjs/.cjs：`node --check`（按 ESM 临时文件校验，避免 import 被当成 CJS 误杀）
+ * - .json：JSON.parse
+ * - 其它扩展名：只做「非空 + 无 NUL 字节」这类最基本检查
+ * @returns {string|null} 失败原因；null 表示通过
+ */
+function validateContent(absPath, content) {
+  const ext = extname(absPath).toLowerCase()
+  if (content.length === 0) return '内容为空（疑似写坏，已拒绝）'
+  if (content.includes('\u0000')) return '内容包含 NUL 字节（疑似二进制/截断，已拒绝）'
+
+  if (ext === '.json') {
+    try {
+      JSON.parse(content)
+      return null
+    } catch (err) {
+      return `JSON 解析失败：${err.message}`
+    }
+  }
+
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') {
+    const tmp = join(tmpdir(), `aw-check-${process.pid}-${Date.now()}.mjs`)
+    try {
+      writeFileSync(tmp, content, 'utf8')
+      const r = spawnSync(process.execPath, ['--check', tmp], { encoding: 'utf8', timeout: 15000 })
+      if (r.status === 0) return null
+      const msg = (r.stderr || '').split('\n').filter(Boolean).slice(0, 4).join(' | ')
+      return `JS 语法检查失败：${msg || `exit=${r.status}`}`
+    } finally {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        // 临时文件清理失败不影响判断
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * 工作区路径归一化：只允许仓库根内的文件，挡掉 .git / node_modules 与任何 .env。
+ * 这两个工具让 Agent 能改「项目自己的代码」，改完可直接在客户端 Diff 页审阅。
+ */
+function resolveRepoPath(relPath) {
+  const abs = resolve(REPO_ROOT, String(relPath))
+  const root = resolve(REPO_ROOT)
+  if (abs !== root && !abs.startsWith(root + sep)) throw new Error(`路径越界：${relPath}`)
+  const parts = abs.slice(root.length).split(sep).filter(Boolean)
+  if (parts.some((p) => p === '.git' || p === 'node_modules')) throw new Error('拒绝访问 .git / node_modules')
+  if (parts.some((p) => p === '.env' || p.startsWith('.env.'))) throw new Error('拒绝访问 .env')
+  return abs
+}
+const MAX_FETCH_BYTES = 524288
+const FETCH_TIMEOUT_MS = 15000
+
+/** 网页抓取的对象校验：只允许公网 http/https，挡掉本机与私有网段（防 SSRF） */
+function assertPublicUrl(raw) {
+  let u
+  try {
+    u = new URL(String(raw))
+  } catch {
+    throw new Error('URL 解析失败，需要形如 https://example.com/page')
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('仅支持 http / https')
+  const host = u.hostname.toLowerCase()
+  if (host === 'localhost' || host === '::1' || host.endsWith('.local')) throw new Error('拒绝访问本机地址')
+  if (/^(127\.|0\.|10\.|169\.254\.|192\.168\.)/.test(host)) throw new Error('拒绝访问环回或私有网段')
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) throw new Error('拒绝访问私有网段')
+  if (/^\[?::f{0,4}:?/.test(host) || host.startsWith('fe80') || host.startsWith('fd')) throw new Error('拒绝访问 IPv6 私有地址')
+  return u
+}
+
+function decodeEntities(s) {
+  return decodeHtmlEntities(s)
+}
+
+/** 粗略 HTML → 纯文本：去脚本/样式，按块级标签换行，压掉多余空白 */
+function htmlToText(html) {
+  return decodeEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|tr|h[1-6]|section|article|table|ul|ol|blockquote|pre)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '- ')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function extractTitle(html) {
+  const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  return m ? decodeEntities(m[1]).replace(/\s+/g, ' ').trim() : ''
+}
+
+/** 抽取页面上的链接（相对地址按 base 解析），最多 limit 条 */
+function extractLinks(html, base, limit = 30) {
+  const out = []
+  const seen = new Set()
+  const re = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+  let m
+  while ((m = re.exec(html)) && out.length < limit) {
+    const href = m[1].trim()
+    if (/^(javascript:|mailto:|tel:|#)/i.test(href)) continue
+    let abs
+    try {
+      abs = new URL(href, base).toString()
+    } catch {
+      continue
+    }
+    if (seen.has(abs)) continue
+    seen.add(abs)
+    const text = decodeEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 80)
+    out.push({ url: abs, text })
+  }
+  return out
+}
 
 function log(entry) {
   try {
@@ -175,6 +307,173 @@ function textResult(text, isError = false) {
 }
 
 const server = new McpServer({ name: 'agentworld-mcp', version: '0.1.0' })
+
+server.registerTool(
+  'web_fetch',
+  {
+    title: '抓取网页并返回正文',
+    description:
+      '在宿主侧抓取一个公网 http/https 网页（不执行 JS），返回状态码、标题、最终 URL 和正文纯文本，可选附带页面链接列表。' +
+      '只读、不改任何状态；拒绝 localhost 与私有网段。用于让 Agent 读文档/公告/接口说明。',
+    inputSchema: {
+      url: z.string().describe('完整 URL，例如 https://example.com/'),
+      maxChars: z.number().int().min(500).max(20000).optional().describe('正文最多返回多少字符，默认 8000'),
+      links: z.boolean().optional().describe('是否附带页面链接列表，默认 false')
+    }
+  },
+  async ({ url, maxChars = 8000, links = false }) => {
+    const started = Date.now()
+    let target
+    try {
+      target = assertPublicUrl(url)
+    } catch (err) {
+      log({ tool: 'web_fetch', url, decision: 'deny', reason: err.message })
+      return textResult(`抓取被拒绝：${err.message}`, true)
+    }
+
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT_MS)
+    try {
+      const res = await fetch(target, {
+        redirect: 'follow',
+        signal: ac.signal,
+        headers: { 'user-agent': 'AgentWorldBot/0.1 (local sandbox; read-only)' }
+      })
+      const raw = await res.text()
+      const html = raw.length > MAX_FETCH_BYTES ? raw.slice(0, MAX_FETCH_BYTES) : raw
+      const contentType = res.headers.get('content-type') ?? ''
+      const isHtml = /html|xml/i.test(contentType) || /^\s*</.test(html)
+
+      const body = isHtml ? htmlToText(html) : html.trim()
+      const title = isHtml ? extractTitle(html) : ''
+      const clipped = body.length > maxChars ? `${body.slice(0, maxChars)}\n…（已截断，原文 ${body.length} 字符）` : body
+
+      const parts = [
+        `URL: ${res.url || target.toString()}`,
+        `STATUS: ${res.status} ${res.statusText}`.trim(),
+        title ? `TITLE: ${title}` : null,
+        `TYPE: ${contentType || 'unknown'}`,
+        '',
+        clipped || '(页面没有可提取的文本内容)'
+      ].filter((x) => x !== null)
+
+      if (links && isHtml) {
+        const list = extractLinks(html, res.url || target.toString())
+        if (list.length) {
+          parts.push('', '— 链接 —', ...list.map((l, i) => `${i + 1}. ${l.text || '(无标题)'} -> ${l.url}`))
+        }
+      }
+
+      log({
+        tool: 'web_fetch',
+        url: target.toString(),
+        finalUrl: res.url,
+        status: res.status,
+        bytes: html.length,
+        ms: Date.now() - started
+      })
+      return textResult(parts.join('\n'), res.status >= 400)
+    } catch (err) {
+      const reason = err.name === 'AbortError' ? `超时（${FETCH_TIMEOUT_MS}ms）` : err.message
+      log({ tool: 'web_fetch', url, decision: 'error', reason, ms: Date.now() - started })
+      return textResult(`抓取失败：${reason}`, true)
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+)
+
+server.registerTool(
+  'repo_read',
+  {
+    title: '读取工作区（仓库）内文件',
+    description:
+      '读取本仓库工作区内的文本文件（相对仓库根，例如 agentworld/mcp/html-entities.js），最多 200 KB。' +
+      '只读；禁止访问 .git、node_modules 与 .env。用于 Agent 修改项目源码前先看清现状。',
+    inputSchema: {
+      path: z.string().describe('相对仓库根的路径，例如 agentworld/mcp/server.js')
+    }
+  },
+  async ({ path }) => {
+    const started = Date.now()
+    let abs
+    try {
+      abs = resolveRepoPath(path)
+    } catch (err) {
+      log({ tool: 'repo_read', path, decision: 'deny', reason: err.message })
+      return textResult(`读取被拒绝：${err.message}`, true)
+    }
+    try {
+      const buf = readFileSync(abs)
+      if (buf.length > MAX_REPO_BYTES) return textResult(`文件过大（${buf.length} 字节，上限 ${MAX_REPO_BYTES}）`, true)
+      log({ tool: 'repo_read', path, bytes: buf.length, ms: Date.now() - started })
+      return textResult(buf.toString('utf8'))
+    } catch (err) {
+      log({ tool: 'repo_read', path, decision: 'error', reason: err.message })
+      return textResult(`读取失败：${err.message}`, true)
+    }
+  }
+)
+
+server.registerTool(
+  'repo_write',
+  {
+    title: '写入工作区（仓库）内文件',
+    description:
+      '把 UTF-8 文本写入本仓库工作区内的文件（相对仓库根，覆盖写，最多 200 KB）。' +
+      '改动不会自动提交，会直接出现在客户端「Diff」页，便于人工审阅。禁止 .git、node_modules、.env。',
+    inputSchema: {
+      path: z.string().describe('相对仓库根的路径'),
+      content: z.string().describe('要写入的完整文件内容'),
+      createDirs: z.boolean().optional().describe('自动创建父目录，默认 true')
+    }
+  },
+  async ({ path, content, createDirs = true }) => {
+    const started = Date.now()
+    let abs
+    try {
+      abs = resolveRepoPath(path)
+    } catch (err) {
+      log({ tool: 'repo_write', path, decision: 'deny', reason: err.message })
+      return textResult(`写入被拒绝：${err.message}`, true)
+    }
+    if (content.length > MAX_REPO_BYTES) return textResult(`内容过大（${content.length} 字节）`, true)
+
+    // 写前校验：语法/结构坏掉的文件直接拒绝，磁盘上的旧内容保持不动
+    const invalid = validateContent(abs, content)
+    if (invalid) {
+      log({ tool: 'repo_write', path, decision: 'reject', reason: invalid })
+      return textResult(`写入被拒绝（文件未改动）：${invalid}`, true)
+    }
+
+    const prev = existsSync(abs) ? readFileSync(abs, 'utf8') : null
+    const rollback = () => {
+      try {
+        if (prev === null) rmSync(abs, { force: true })
+        else writeFileSync(abs, prev, 'utf8')
+      } catch {
+        // 回滚失败不掩盖原始错误
+      }
+    }
+
+    try {
+      if (createDirs) mkdirSync(dirname(abs), { recursive: true })
+      writeFileSync(abs, content, 'utf8')
+      // 写后复核：落盘内容与提交内容不一致（截断/编码问题）就回滚
+      if (readFileSync(abs, 'utf8') !== content) {
+        rollback()
+        log({ tool: 'repo_write', path, decision: 'rollback', reason: '读回内容不一致' })
+        return textResult('写入失败：落盘内容与提交内容不一致，已回滚到写入前状态', true)
+      }
+      log({ tool: 'repo_write', path, bytes: content.length, ms: Date.now() - started })
+      return textResult(`已写入 ${path}（${content.length} 字符，已通过写后校验）`)
+    } catch (err) {
+      rollback()
+      log({ tool: 'repo_write', path, decision: 'error', reason: err.message })
+      return textResult(`写入失败：${err.message}（已回滚）`, true)
+    }
+  }
+)
 
 server.registerTool(
   'fs_read',

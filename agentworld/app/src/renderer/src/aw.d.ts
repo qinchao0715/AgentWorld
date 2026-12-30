@@ -76,6 +76,10 @@ declare global {
     diffList(): Promise<DiffListResult>
     diffFile(path: string): Promise<FileDiff>
     tabCreate(url?: string): Promise<{ id?: string; error?: string }>
+    tabEnsure(
+      url?: string
+    ): Promise<{ id?: string; error?: string; created: boolean; activeId: string | null; tabs: BrowserTabInfo[] }>
+    tabList(): Promise<{ activeId: string | null; tabs: BrowserTabInfo[] }>
     tabClose(id: string): Promise<void>
     tabActivate(id: string): Promise<void>
     tabNavigate(id: string, url: string): Promise<{ error?: string } | void>

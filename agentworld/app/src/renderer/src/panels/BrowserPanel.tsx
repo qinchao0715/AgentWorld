@@ -18,7 +18,6 @@ export function BrowserPanel(): React.JSX.Element {
   const [canBack, setCanBack] = useState(false)
   const [canForward, setCanForward] = useState(false)
   const stageRef = useRef<HTMLDivElement | null>(null)
-  const bootstrapped = useRef(false)
 
   const reportBounds = useCallback(() => {
     const el = stageRef.current
@@ -52,11 +51,15 @@ export function BrowserPanel(): React.JSX.Element {
     void window.aw.tabSetPanelVisible(true)
     reportBounds()
 
-    // 首次进入时若无标签，自动开一个
-    if (!bootstrapped.current) {
-      bootstrapped.current = true
-      void window.aw.tabCreate('https://www.bing.com')
-    }
+    // 标签归主进程所有：已有就复用并回发快照，只有标签为空才新建。
+    // 不能再用组件内的 ref 判断「首次」——切走页签会卸载组件，ref 会重置。
+    void window.aw.tabEnsure('https://www.bing.com').then((s) => {
+      if (!s || s.error) return
+      setTabs(s.tabs)
+      setActiveId(s.activeId)
+      const current = s.tabs.find((t) => t.id === s.activeId)
+      if (current) setAddress(current.url)
+    })
 
     const el = stageRef.current
     const observer = el ? new ResizeObserver(() => reportBounds()) : null

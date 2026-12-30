@@ -1,0 +1,12 @@
+{"id":"hello-file","title":"创建指定内容的文件","mode":"reference","vm":"eval-hello-file","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":144326}
+{"id":"py-sum-fix","title":"修复 Python 加法函数","mode":"reference","vm":"eval-py-sum-fix","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":261030}
+{"id":"log-count","title":"统计日志中的错误行数","mode":"reference","vm":"eval-log-count","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":143335}
+{"id":"json-edit","title":"修改 JSON 字段","mode":"reference","vm":"eval-json-edit","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":144104}
+{"id":"csv-sum","title":"CSV 列求和","mode":"reference","vm":"eval-csv-sum","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":143641}
+{"id":"tar-extract","title":"解压归档","mode":"reference","vm":"eval-tar-extract","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":145763}
+{"id":"dedup-sort","title":"去重并排序","mode":"reference","vm":"eval-dedup-sort","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":142374}
+{"id":"replace-port","title":"修改配置文件端口","mode":"reference","vm":"eval-replace-port","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":142626}
+{"id":"find-max","title":"找出一列数字的最大值","mode":"reference","vm":"eval-find-max","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":142917}
+{"id":"base64-decode","title":"解码 base64 文本","mode":"reference","vm":"eval-base64-decode","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":144974}
+{"id":"grep-extract","title":"提取日志中的错误请求","mode":"reference","vm":"eval-grep-extract","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":143627}
+{"id":"mkdir-structure","title":"创建目录结构并写文件","mode":"reference","vm":"eval-mkdir-structure","pass":true,"ip":"192.168.122.101","checkExit":0,"checkOutput":"OK","ms":143872}

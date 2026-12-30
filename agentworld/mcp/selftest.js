@@ -1,6 +1,7 @@
 // MCP Server 自测：以真实 stdio 客户端身份连接 server.js，逐个调用工具并打印结果。
 // 用法：node selftest.js
-import { dirname, join } from 'node:path'
+import { rmSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -60,6 +61,44 @@ show('shell_exec: 白名单外命令', await client.callTool({
   name: 'shell_exec',
   arguments: { command: 'nmap 127.0.0.1' }
 }))
+
+// ---- 浏览器工具（宿主侧只读抓取） ----
+show('web_fetch: 公网页面', await client.callTool({
+  name: 'web_fetch',
+  arguments: { url: 'https://example.com/', maxChars: 800, links: true }
+}))
+
+show('web_fetch: 拒绝内网', await client.callTool({
+  name: 'web_fetch',
+  arguments: { url: 'http://192.168.122.50/' }
+}))
+
+// ---- 工作区写入：写后校验 + 回滚（O-10）----
+const tmpRel = 'agentworld/mcp/__selftest_tmp.js'
+const goodSrc = "export const awAdd = (x) => x + 1\n"
+show('repo_write: 合法 JS', await client.callTool({
+  name: 'repo_write',
+  arguments: { path: tmpRel, content: goodSrc }
+}))
+show('repo_read: 合法 JS 已落盘', await client.callTool({
+  name: 'repo_read',
+  arguments: { path: tmpRel }
+}))
+show('repo_write: 语法错误/截断应被拒绝', await client.callTool({
+  name: 'repo_write',
+  arguments: { path: tmpRel, content: 'export const awAdd = (x) => {\n' }
+}))
+show('repo_read: 拒绝后内容保持不变', await client.callTool({
+  name: 'repo_read',
+  arguments: { path: tmpRel }
+}))
+show('repo_write: 越界路径应被拒绝', await client.callTool({
+  name: 'repo_write',
+  arguments: { path: '../outside.js', content: 'x\n' }
+}))
+// selftest 跑在宿主，收尾可直接删临时文件
+rmSync(resolve(HERE, '..', '..', tmpRel), { force: true })
+console.log(`\ncleanup: ${tmpRel} removed`)
 
 // ---- 审批（硬约束 4）三级策略 ----
 const approvalTarget = '/home/agent/aw-approval-test'

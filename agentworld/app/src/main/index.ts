@@ -196,6 +196,12 @@ app.whenReady().then(() => {
     if (!browserTabs) return { error: '窗口未就绪' }
     return browserTabs.create(typeof url === 'string' ? url : undefined)
   })
+  // 面板挂载时调用：有标签就复用，只有为空才新建（防止反复进出页签累加标签）
+  ipcMain.handle('aw:tab-ensure', (_e, url: unknown) => {
+    if (!browserTabs) return { error: '窗口未就绪', created: false, activeId: null, tabs: [] }
+    return browserTabs.ensure(typeof url === 'string' ? url : undefined)
+  })
+  ipcMain.handle('aw:tab-list', () => browserTabs?.list() ?? { activeId: null, tabs: [] })
   ipcMain.handle('aw:tab-close', (_e, id: unknown) => {
     if (typeof id === 'string') browserTabs?.close(id)
   })

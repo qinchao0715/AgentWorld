@@ -117,6 +117,29 @@ export class BrowserTabs {
     return { id }
   }
 
+  /** 当前标签快照（供面板挂载时恢复，不创建任何东西） */
+  list(): { activeId: string | null; tabs: { id: string; url: string; title: string }[] } {
+    return {
+      activeId: this.activeId,
+      tabs: [...this.tabs.values()].map((t) => ({ id: t.id, url: t.url, title: t.title }))
+    }
+  }
+
+  /**
+   * 面板挂载时调用：已有标签就复用（并回发快照），只有标签为空才新建。
+   * 旧实现由渲染层组件内的 ref 判断「首次」，组件卸载后 ref 重置，导致每进一次浏览器页签就多一个标签。
+   */
+  ensure(input?: string): { id?: string; error?: string; created: boolean; activeId: string | null; tabs: { id: string; url: string; title: string }[] } {
+    if (this.tabs.size > 0) {
+      if (this.activeId) this.activate(this.activeId)
+      else this.snapshot()
+      return { created: false, ...this.list() }
+    }
+    const created = this.create(input)
+    if ('error' in created) return { error: created.error, created: false, activeId: this.activeId, tabs: [] }
+    return { id: created.id, created: true, ...this.list() }
+  }
+
   close(id: string): void {
     const tab = this.tabs.get(id)
     if (!tab) return

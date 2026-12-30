@@ -119,7 +119,10 @@ export async function runAgent({
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [MCP_SERVER],
-    stderr: 'pipe'
+    stderr: 'pipe',
+    // 关键：SDK 默认只透传 PATH/HOME 等少数变量，AW_GUEST_IP 会被丢掉，
+    // 导致 MCP 工具落到默认 guest（192.168.122.50）而不是本次任务的克隆 VM。
+    env: Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'))
   })
 
   const client = new Client({ name: 'agentworld-core', version: '0.1.0' })
