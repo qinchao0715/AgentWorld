@@ -5,7 +5,11 @@
 //     └─ 节点 "main" = 单 Agent 子图（agent → prepare ⇄ execute → converge）
 //   将来加 supervisor 时，只需在主图上加路由节点 + 子图节点（thread_id 用 task-x/sub-1 层级命名），
 //   子图本身不用改——这也是现在就把 agent 写进 state / 事件 envelope 的原因。
-import { END, START, StateGraph, Command, MemorySaver, isInterrupted } from '@langchain/langgraph'
+import { END, START, StateGraph, Command, isInterrupted } from '@langchain/langgraph'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { FileSaver } from './file-saver.js'
 
 import { AgentState } from './state.js'
 import {
@@ -25,8 +29,13 @@ import { audit, clip } from '../audit.js'
 export { MAX_STEPS, DEFAULT_MODEL, GATEWAY } from './nodes.js'
 export { closeClient } from './nodes.js'
 
-/** 第一步用内存 checkpointer；第二步换成可落盘实现（用户已批准） */
-const checkpointer = new MemorySaver()
+/**
+ * 第二步：落盘 checkpointer（等价文件存储，见 file-saver.js 顶部的取舍说明）。
+ * 默认落在 `agentworld/logs/checkpoints.json`，可用 `AW_CHECKPOINT_FILE` 覆盖。
+ */
+const HERE = dirname(fileURLToPath(import.meta.url))
+const CHECKPOINT_FILE = process.env.AW_CHECKPOINT_FILE ?? join(HERE, '..', '..', 'logs', 'checkpoints.json')
+const checkpointer = new FileSaver(CHECKPOINT_FILE)
 
 function buildAgentSubgraph() {
   // 注意：节点名不能和 state 字段同名（state 里有 agent/model 字段），所以模型节点叫 think

@@ -7,14 +7,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
-import type { ApprovalRequest, TransferProgress } from '@/aw'
+import type { ApprovalRequest, ThreadInfo, TransferProgress } from '@/aw'
 
 /** 执行相位：空闲 / 跑着 / 弹窗等你决定 / 你点了「稍后决定」（图仍停在 interrupt） */
 export type AgentPhase = 'idle' | 'running' | 'approval' | 'paused'
 
 export type TimelineItem =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string }
+  | { kind: 'assistant'; id: string; text: string; streaming?: boolean }
   | { kind: 'notice'; id: string; text: string }
   | {
       kind: 'tool'
@@ -40,6 +40,9 @@ interface Props {
   /** 「稍后决定」的审批请求：图仍停在 interrupt 上，可以继续审批 */
   pausedRequest: ApprovalRequest | null
   onReopenApproval: () => void
+  /** 第二步：重启后仍停在审批上的线程（从落盘 checkpointer 恢复） */
+  pausedThread: ThreadInfo | null
+  onResumeThread: () => void
 }
 
 function fmtBytes(n: number): string {
@@ -153,7 +156,9 @@ export function SessionPanel({
   phase,
   threadId,
   pausedRequest,
-  onReopenApproval
+  onReopenApproval,
+  pausedThread,
+  onResumeThread
 }: Props): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -184,6 +189,21 @@ export function SessionPanel({
     <div className="flex h-full flex-col">
       <ScrollArea className="min-h-0 flex-1">
         <div className="mx-auto flex max-w-3xl flex-col gap-3 px-4 py-4">
+          {pausedThread && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <Badge variant="secondary">上次任务停在审批</Badge>
+                <span className="font-mono text-muted-foreground">{pausedThread.threadId}</span>
+                <Button size="xs" variant="secondary" className="ml-auto" onClick={onResumeThread}>
+                  继续审批（{pausedThread.tool ?? '工具'}）
+                </Button>
+              </div>
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                {pausedThread.message ? `任务：${pausedThread.message}` : '（任务描述不可用）'}
+                {pausedThread.reason ? ` · ${pausedThread.reason}` : ''} · 状态已落盘，点「继续审批」会从暂停点接着跑
+              </p>
+            </div>
+          )}
           {items.length === 0 && (
             <p className="text-sm text-muted-foreground">
               发一条消息，Agent 会通过 LiteLLM 调用本地模型，再经 MCP 工具在 guest 虚拟机里执行。
@@ -204,6 +224,7 @@ export function SessionPanel({
               return (
                 <div key={item.id} className="max-w-[85%] rounded-lg bg-secondary px-3 py-2 text-sm whitespace-pre-wrap">
                   {item.text}
+                  {item.streaming && <span className="ml-0.5 animate-pulse text-primary">▍</span>}
                 </div>
               )
             }

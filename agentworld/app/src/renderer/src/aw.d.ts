@@ -11,12 +11,28 @@ export type AgentEvent = { agentId?: string } & (
   | { type: 'tool_call'; name: string; args: Record<string, unknown> }
   | { type: 'tool_result'; name: string; output: string }
   | { type: 'tool_skipped'; name: string; args: Record<string, unknown> }
+  | { type: 'token'; text: string }
   | { type: 'assistant'; text: string }
   | { type: 'approval_pending'; tool: string; args: Record<string, unknown>; reason: string }
   | { type: 'approval_decided'; tool: string; approved: boolean }
   | { type: 'approval_timeout'; tool: string }
   | ({ type: 'transfer_progress' } & TransferProgress)
 )
+
+/** 第二步：一个 thread 的状态快照（落盘在 agentworld/logs/threads.json） */
+export interface ThreadInfo {
+  threadId: string
+  status: 'running' | 'paused' | 'done' | 'error' | 'orphaned'
+  agentId?: string
+  model?: string
+  tool?: string
+  args?: Record<string, unknown>
+  reason?: string
+  message?: string
+  answer?: string
+  error?: string
+  at?: number
+}
 
 /** M01：rsync 传输的实时进度（由 MCP 通知经内核转发） */
 export interface TransferProgress {
@@ -32,11 +48,13 @@ export interface TransferProgress {
 }
 
 export interface AgentPayload {
-  kind: 'event' | 'done' | 'error' | 'interrupted'
+  kind: 'event' | 'done' | 'error' | 'interrupted' | 'threads'
   id: string
   threadId?: string
   event?: AgentEvent
   interrupt?: { requestId: string; tool: string; args: Record<string, unknown>; reason: string }
+  /** kind = 'threads' 时的线程快照 */
+  threads?: ThreadInfo[]
   result?: { answer: string; model: string; toolCalls: AgentToolCall[] }
   message?: string
 }
@@ -139,6 +157,8 @@ declare global {
     gatewayUrl(): Promise<string>
     health(): Promise<{ gateway: boolean }>
     agentRun(message: string, threadId?: string): Promise<{ id: string; threadId: string } | { error: string }>
+    agentThreads(): Promise<ThreadInfo[]>
+    agentResumeThread(threadId: string, approved: boolean, reason?: string): Promise<{ ok?: boolean; threadId?: string; error?: string }>
     onAgentEvent(cb: (payload: AgentPayload) => void): () => void
     diffList(): Promise<DiffListResult>
     diffFile(path: string, scope?: DiffScope): Promise<FileDiff>

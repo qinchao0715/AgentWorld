@@ -8,6 +8,13 @@ const api = {
   health: (): Promise<{ gateway: boolean }> => ipcRenderer.invoke('aw:health'),
   agentRun: (message: string, threadId?: string): Promise<{ id: string; threadId: string } | { error: string }> =>
     ipcRenderer.invoke('aw:agent-run', message, threadId),
+  agentThreads: (): Promise<unknown[]> => ipcRenderer.invoke('aw:agent-threads'),
+  agentResumeThread: (
+    threadId: string,
+    approved: boolean,
+    reason?: string
+  ): Promise<{ ok?: boolean; threadId?: string; error?: string }> =>
+    ipcRenderer.invoke('aw:agent-resume-thread', threadId, approved, reason),
   diffList: (): Promise<unknown> => ipcRenderer.invoke('aw:diff-list'),
   diffFile: (path: string, scope?: 'head' | 'index'): Promise<unknown> =>
     ipcRenderer.invoke('aw:diff-file', path, scope ?? 'head'),

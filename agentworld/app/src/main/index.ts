@@ -71,6 +71,11 @@ function createWindow(): void {
 }
 
 /** 确保内核子进程在运行，并把它的事件按行转发给渲染层 */
+let threadsCache: unknown[] = []
+const threadWaiters: Array<(list: unknown[]) => void> = []
+/** 本次启动的时间戳，用来保证 thread_id 跨重启不撞（落盘 checkpointer 会接着旧线程跑） */
+const launchStamp = Date.now().toString(36)
+
 function ensureAgent(): ChildProcess {
   if (agentProc) return agentProc
 
@@ -102,6 +107,7 @@ function ensureAgent(): ChildProcess {
           tool?: string
           args?: unknown
           reason?: string
+          list?: unknown
         }
         // interrupted 只是「图暂停了」，任务还没结束，busy 保持为 true
         if (msg.type === 'done' || msg.type === 'error') busy = false
@@ -116,7 +122,18 @@ function ensureAgent(): ChildProcess {
             args: msg.args,
             reason: msg.reason
           })
-          return
+          // 注意：这里必须 continue 而不是 return——同一批 chunk 里常常紧跟 done，
+          // return 会把剩余缓冲行丢掉（实测导致「跑完了但界面一直显示运行中」）
+          continue
+        }
+
+        // 第二步：线程快照（重启后界面靠它看到「上次停在哪个审批上」）
+        if (msg.type === 'threads') {
+          threadsCache = (msg.list as unknown[]) ?? []
+          const waiters = threadWaiters.splice(0)
+          waiters.forEach((fn) => fn(threadsCache))
+          mainWindow?.webContents.send('aw:agent-event', { kind: 'threads', id: 'threads', threads: threadsCache })
+          continue
         }
 
         // 内核用 type 区分消息种类，渲染层统一用 kind，这里做一次映射
@@ -350,6 +367,48 @@ app.whenReady().then(() => {
     }
   })
 
+  // 第二步：线程快照 + 跨重启恢复（内核从落盘 checkpointer 续跑同一个 thread）
+  ipcMain.handle('aw:agent-threads', async () => {
+    const proc = ensureAgent()
+    if (!proc.stdin) return threadsCache
+    const wait = new Promise<unknown[]>((resolve) => {
+      threadWaiters.push(resolve)
+      // 内核没回就当拿缓存，不让界面卡住
+      setTimeout(() => resolve(threadsCache), 1500)
+    })
+    try {
+      proc.stdin.write(JSON.stringify({ type: 'threads' }) + '\n')
+    } catch {
+      return threadsCache
+    }
+    return await wait
+  })
+
+  ipcMain.handle('aw:agent-resume-thread', (_e, threadId: unknown, approved: unknown, reason: unknown) => {
+    if (typeof threadId !== 'string' || !/^[A-Za-z0-9._/-]{1,80}$/.test(threadId)) return { error: 'threadId 非法' }
+    if (busy) return { error: '上一条任务还在执行中' }
+
+    const proc = ensureAgent()
+    if (!proc.stdin) return { error: '内核进程不可写' }
+
+    busy = true
+    try {
+      proc.stdin.write(
+        JSON.stringify({
+          type: 'resume',
+          threadId,
+          approved: approved === true,
+          reason: typeof reason === 'string' ? reason : undefined
+        }) + '\n'
+      )
+    } catch (err) {
+      busy = false
+      return { error: `内核写入失败：${String(err)}` }
+    }
+    log.info('agent resume 已下发:', threadId, approved === true ? '批准' : '拒绝')
+    return { ok: true, threadId }
+  })
+
   // 唯一的「执行」入口：只转发给内核子进程，主进程自己不跑任何命令
   ipcMain.handle('aw:agent-run', (_event, message: unknown, threadIdRaw: unknown) => {
     if (typeof message !== 'string' || !message.trim()) return { error: '消息为空' }
@@ -361,9 +420,10 @@ app.whenReady().then(() => {
 
     seq += 1
     const id = `r${seq}`
-    // thread_id 层级命名：主任务 task-<n>，将来子 agent 用 task-<n>/sub-<m>
+    // thread_id 层级命名：task-<本次启动戳>-<序号>，将来子 agent 用 .../sub-<m>。
+    // 带启动戳是为了避免「重启后又叫 task-1」撞上上一次已完成/暂停的线程（落盘 checkpointer 会接着旧状态跑）
     const threadId =
-      typeof threadIdRaw === 'string' && /^[A-Za-z0-9._/-]{1,80}$/.test(threadIdRaw) ? threadIdRaw : `task-${seq}`
+      typeof threadIdRaw === 'string' && /^[A-Za-z0-9._/-]{1,80}$/.test(threadIdRaw) ? threadIdRaw : `task-${launchStamp}-${seq}`
     busy = true
     try {
       proc.stdin.write(JSON.stringify({ id, type: 'run', message, threadId }) + '\n')

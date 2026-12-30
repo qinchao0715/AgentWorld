@@ -9,7 +9,7 @@ import { VmPanel } from '@/panels/VmPanel'
 import { ApprovalPanel } from '@/panels/ApprovalPanel'
 import { ApprovalDialog } from '@/components/ApprovalDialog'
 import type { DiffJump } from '@/panels/DiffPanel'
-import type { AgentPayload, ApprovalRecord, ApprovalRequest, DiffListResult, TransferProgress } from './aw'
+import type { AgentPayload, ApprovalRecord, ApprovalRequest, DiffListResult, ThreadInfo, TransferProgress } from './aw'
 
 type TabKey = 'session' | 'diff' | 'browser' | 'vm' | 'approval'
 
@@ -40,6 +40,10 @@ export function App(): React.JSX.Element {
   // 「稍后决定」的审批：图仍停在 interrupt 上，120 秒内可以从会话页继续
   const [deferred, setDeferred] = useState<ApprovalRequest | null>(null)
   const [approvalRemaining, setApprovalRemaining] = useState<number | null>(null)
+  // 第二步：线程快照（重启后能看到「上次停在哪个审批上」）
+  const [threads, setThreads] = useState<ThreadInfo[]>([])
+  // 流式输出的气泡 id（token 事件持续往里追加，assistant 事件负责收尾）
+  const streamId = useRef<string | null>(null)
   const seq = useRef(0)
 
   const nextId = useCallback((prefix: string) => {
@@ -70,6 +74,8 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     void window.aw.health().then(({ gateway: ok }) => setGateway(ok))
+    // 第二步：启动时问内核要线程快照（暂停中的线程可以从这里接着审批）
+    void window.aw.agentThreads().then((list) => setThreads((list ?? []) as ThreadInfo[]))
   }, [])
 
   // 高危命令审批：内核发起 → 主进程转发 → 这里弹窗
@@ -98,11 +104,40 @@ export function App(): React.JSX.Element {
       setDeferred(null)
       setApprovalRemaining(null)
       setPhase('running')
+      setRunning(true)
+      // 跨重启恢复：requestId 为空表示这是从线程快照里恢复的暂停审批
+      if (!request.requestId && request.threadId) {
+        const threadId = request.threadId
+        setThreadId(threadId)
+        void window.aw.agentResumeThread(threadId, approved).then((res) => {
+          if (res?.error) {
+            setRunning(false)
+            setPhase('idle')
+            setItems((prev) => [...prev, { kind: 'notice', id: nextId('notice'), text: `恢复失败：${res.error}` }])
+          }
+        })
+        setApprovals((prev) => [...prev, { ...request, approved, at: Date.now() }])
+        return
+      }
       void window.aw.approvalRespond(request.requestId, approved)
       setApprovals((prev) => [...prev, { ...request, approved, at: Date.now() }])
     },
-    [pending]
+    [nextId, pending]
   )
+
+  /** 从线程快照恢复：把暂停的审批重新提到弹窗里 */
+  const resumeThread = useCallback((info: ThreadInfo) => {
+    const request: ApprovalRequest = {
+      requestId: '',
+      threadId: info.threadId,
+      tool: info.tool ?? '(未知工具)',
+      args: info.args ?? {},
+      reason: info.reason ?? '上次运行停在这里（客户端已重启）'
+    }
+    setPending(request)
+    setPhase('approval')
+    setApprovalRemaining(null)
+  }, [])
 
   // 稍后决定：只收起弹窗，图仍停在 interrupt 上（不改变内核状态）
   const postpone = useCallback(() => {
@@ -130,6 +165,23 @@ export function App(): React.JSX.Element {
           return
         }
 
+        // 第二步：token 级流式——同一个气泡里持续追加，assistant 事件负责收尾
+        if (ev.type === 'token') {
+          const text = ev.text ?? ''
+          if (!text) return
+          setItems((prev) => {
+            const id = streamId.current ?? nextId('assistant')
+            streamId.current = id
+            const at = prev.findIndex((it) => it.kind === 'assistant' && it.id === id)
+            if (at < 0) return [...prev, { kind: 'assistant', id, text, streaming: true }]
+            const copy = [...prev]
+            const target = copy[at]
+            if (target.kind === 'assistant') copy[at] = { ...target, text: target.text + text }
+            return copy
+          })
+          return
+        }
+
         if (ev.type === 'tool_call') {
           setItems((prev) => [
             ...prev,
@@ -141,7 +193,13 @@ export function App(): React.JSX.Element {
         if (ev.type === 'tool_result') {
           setItems((prev) => {
             const idx = [...prev].reverse().findIndex((it) => it.kind === 'tool' && it.pending && it.name === ev.name)
-            if (idx < 0) return prev
+            // 跨重启恢复时 execute 节点是「重入」的，不会再发 tool_call，这里补一张已完成卡片
+            if (idx < 0) {
+              return [
+                ...prev,
+                { kind: 'tool', id: nextId('tool'), name: ev.name, args: {}, output: ev.output, pending: false }
+              ]
+            }
             const at = prev.length - 1 - idx
             const copy = [...prev]
             const target = copy[at]
@@ -160,7 +218,19 @@ export function App(): React.JSX.Element {
         }
 
         if (ev.type === 'assistant') {
-          setItems((prev) => [...prev, { kind: 'assistant', id: nextId('assistant'), text: ev.text || '(空回复)' }])
+          // 有流式气泡就把它收尾成最终文本（避免出现两个回答），否则新起一条
+          const id = streamId.current
+          streamId.current = null
+          setItems((prev) => {
+            const at = id ? prev.findIndex((it) => it.kind === 'assistant' && it.id === id) : -1
+            if (at >= 0) {
+              const copy = [...prev]
+              const target = copy[at]
+              if (target.kind === 'assistant') copy[at] = { ...target, text: ev.text || target.text, streaming: false }
+              return copy
+            }
+            return [...prev, { kind: 'assistant', id: nextId('assistant'), text: ev.text || '(空回复)' }]
+          })
           return
         }
 
@@ -196,6 +266,11 @@ export function App(): React.JSX.Element {
         return
       }
 
+      if (payload.kind === 'threads') {
+        setThreads(payload.threads ?? [])
+        return
+      }
+
       if (payload.kind === 'error') {
         setRunning(false)
         setPhase('idle')
@@ -224,6 +299,7 @@ export function App(): React.JSX.Element {
       setRunning(true)
       setPhase('running')
       setTransfer(null)
+      streamId.current = null
       try {
         const res = await window.aw.agentRun(text)
         if ('error' in res) {
@@ -246,6 +322,8 @@ export function App(): React.JSX.Element {
   )
 
   const changedPaths = useMemo(() => (diffList?.files ?? []).map((f) => f.path), [diffList])
+  // 重启后仍停在审批上的线程（只提示最近一个）
+  const pausedThread = useMemo(() => threads.find((t) => t.status === 'paused') ?? null, [threads])
 
   return (
     <div className="flex h-full flex-col">      <header className="flex items-center gap-4 border-b border-border bg-card px-4 py-2">
@@ -282,6 +360,8 @@ export function App(): React.JSX.Element {
             threadId={threadId}
             pausedRequest={deferred}
             onReopenApproval={reopenApproval}
+            pausedThread={pausedThread}
+            onResumeThread={() => pausedThread && resumeThread(pausedThread)}
           />
         )}
         {tab === 'diff' && (

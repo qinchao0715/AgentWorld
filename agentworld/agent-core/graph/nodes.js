@@ -224,7 +224,10 @@ export async function agentNode(state, config) {
     return { answer, status: 'failed' }
   }
 
-  const assistant = await chat(state.messages, entry.tools, state.model)
+  const assistant = await chat(state.messages, entry.tools, state.model, {
+    // 第二步：token 级流式（LiteLLM stream: true），渲染层据此做打字机
+    onToken: (text) => onEvent({ type: 'token', agentId, text })
+  })
   const calls = assistant.tool_calls ?? []
   audit({
     runId: threadId,
@@ -418,7 +421,8 @@ export async function convergeNode(state, config) {
   const final = await chat(
     [...state.messages, { role: 'user', content: '请停止调用工具，直接基于上面的工具结果用中文给出结论。' }],
     undefined,
-    state.model
+    state.model,
+    { onToken: (text) => onEvent({ type: 'token', agentId, text }) }
   )
   const answer = normalizeAnswer(final.content)
   onEvent({ type: 'assistant', agentId, text: answer })
