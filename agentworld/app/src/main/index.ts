@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import log from 'electron-log/main'
 
-import { listChangedFiles, readFileDiff } from './git-diff'
+import { applyGitAction, listChangedFiles, readFileDiff } from './git-diff'
 import { BrowserTabs } from './browser-tabs'
 
 // 架构红线：Electron 主进程只做「转发 + 展示」，绝不执行 Agent 生成的命令。
@@ -227,11 +227,20 @@ app.whenReady().then(() => {
     }
   })
 
-  // M03：只读地取仓库改动与单个文件的 HEAD/工作区内容
+  // M03：取仓库改动与单文件 diff（scope=head 对比 HEAD / scope=index 对比暂存区）
   ipcMain.handle('aw:diff-list', () => listChangedFiles())
-  ipcMain.handle('aw:diff-file', (_event, relPath: unknown) => {
+  ipcMain.handle('aw:diff-file', (_event, relPath: unknown, scope: unknown) => {
     if (typeof relPath !== 'string') return { error: '参数类型错误' }
-    return readFileDiff(relPath)
+    return readFileDiff(relPath, scope === 'index' ? 'index' : 'head')
+  })
+  // M03：暂存 / 取消暂存 / 撤销（动作是枚举，路径护栏在主进程里）
+  ipcMain.handle('aw:diff-action', (_event, payload: unknown) => {
+    if (!payload || typeof payload !== 'object') return { error: '参数类型错误' }
+    const { path, action } = payload as { path?: unknown; action?: unknown }
+    if (typeof path !== 'string') return { error: '参数类型错误' }
+    if (action !== 'stage' && action !== 'unstage' && action !== 'discard') return { error: '未知动作' }
+    log.info('[diff] action', action, path)
+    return applyGitAction(path, action)
   })
 
   // M02：内置浏览器多标签（每个标签都是一个 WebContentsView）

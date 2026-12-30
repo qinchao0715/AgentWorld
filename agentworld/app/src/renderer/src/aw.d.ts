@@ -25,20 +25,41 @@ export interface ChangedFile {
   path: string
   index: string
   working: string
+  staged: boolean
+  additions: number
+  deletions: number
+}
+
+export interface DiffTotals {
+  additions: number
+  deletions: number
 }
 
 export interface DiffListResult {
   root?: string
   files?: ChangedFile[]
+  totals?: DiffTotals
   error?: string
 }
 
+export type DiffScope = 'head' | 'index'
+export type GitAction = 'stage' | 'unstage' | 'discard'
+
 export interface FileDiff {
   path: string
+  scope: DiffScope
   original: string
   modified: string
   deleted: boolean
   truncated: boolean
+  error?: string
+}
+
+export interface GitActionResult {
+  ok?: true
+  action?: GitAction
+  path?: string
+  ms?: number
   error?: string
 }
 
@@ -89,7 +110,8 @@ declare global {
     agentRun(message: string): Promise<{ id: string } | { error: string }>
     onAgentEvent(cb: (payload: AgentPayload) => void): () => void
     diffList(): Promise<DiffListResult>
-    diffFile(path: string): Promise<FileDiff>
+    diffFile(path: string, scope?: DiffScope): Promise<FileDiff>
+    diffAction(path: string, action: GitAction): Promise<GitActionResult>
     tabCreate(url?: string): Promise<{ id?: string; error?: string }>
     tabEnsure(
       url?: string
