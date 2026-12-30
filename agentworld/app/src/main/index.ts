@@ -20,7 +20,11 @@ const CDP_PORT = process.env.AW_CDP_PORT ?? '9222'
 if (CDP_PORT !== 'off') app.commandLine.appendSwitch('remote-debugging-port', CDP_PORT)
 
 // 内核宿主进程（与 Electron 完全分离，主进程不 import 它，避免把执行逻辑带进 Electron）
-const NODE_BIN = process.env.AW_NODE ?? 'node'
+// 打包态的机器上不一定装了 Node：用 Electron 自带的 Node（ELECTRON_RUN_AS_NODE）跑内核与 vm-cli，
+// 让安装包自包含；开发态仍用系统 node，行为不变（AW_NODE 可强制指定解释器）。
+const USE_BUNDLED_NODE = app.isPackaged && !process.env.AW_NODE
+const NODE_BIN = process.env.AW_NODE ?? (USE_BUNDLED_NODE ? process.execPath : 'node')
+const NODE_ENV_EXTRA: NodeJS.ProcessEnv = USE_BUNDLED_NODE ? { ELECTRON_RUN_AS_NODE: '1' } : {}
 const AGENT_CORE_DIR = resolve(__dirname, '../../../agent-core')
 const AGENT_HOST = join(AGENT_CORE_DIR, 'host.js')
 const MAX_MESSAGE = 4000
@@ -82,7 +86,8 @@ function ensureAgent(): ChildProcess {
   const proc = spawn(NODE_BIN, [AGENT_HOST], {
     cwd: AGENT_CORE_DIR,
     stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true
+    windowsHide: true,
+    env: { ...process.env, ...NODE_ENV_EXTRA }
   })
 
   stdoutBuffer = ''
@@ -201,7 +206,8 @@ function runVmCli(
   return new Promise((done) => {
     const proc = spawn(NODE_BIN, [VM_CLI, JSON.stringify({ action, ...payload })], {
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...NODE_ENV_EXTRA }
     })
     let stdout = ''
     let stderr = ''

@@ -1,0 +1,111 @@
+# Windows 安装包配置（electron-builder）
+# 只做 NSIS x64 安装包；不签名、不发 Release（--publish never 在命令里显式给）。
+appId: com.agentworld.desktop
+productName: AgentWorld
+copyright: AgentWorld
+
+directories:
+  # 产物落在 app/dist（agentworld/.gitignore 已忽略 dist/，不会污染工作区）
+  output: dist
+  buildResources: build
+
+# 运行时没有原生模块（ssh2 未使用，其可选依赖 cpu-features 不需要重建），
+# 关掉 electron-rebuild：否则会因本机没有 Visual Studio 工具链而打包失败。
+npmRebuild: false
+
+# 打进 asar 的只有构建产物与 package.json；
+# 密钥、日志、checkpoint、源码一律不进包（打包后再用 asar 列表复核一次）。
+files:
+  - out/**/*
+  - package.json
+  - '!**/*.map'
+  - '!**/.env'
+  - '!**/.env.*'
+  - '!**/*.pem'
+  - '!**/*.key'
+  - '!**/*.log'
+  - '!**/logs/**'
+  - '!**/checkpoints.json'
+  - '!**/threads.json'
+
+# 运行时挂在 resources/ 下（主进程按 ../../../agent-core、../../mcp 的层级解析，与开发态一致）：
+#   resources/agent-core  内核（依赖单独一条 extraResources 复制）
+#   resources/mcp         MCP Server 与 vm-ops（同）
+#   resources/runtime     VM 模板脚本（vm_* 工具按 ../runtime 找）
+# logs/ 目录不预置，首次运行在 resources/logs 下自动创建。
+# 注意：electron-builder 的 extraResources 会无条件排除路径里带 node_modules 的文件，
+# 所以在父目录那条里怎么加白名单都不生效，必须像下面这样把 node_modules 单独作为 from。
+extraResources:
+  - from: ../agent-core
+    to: agent-core
+    filter:
+      - '**/*'
+      - '!**/node_modules/**'
+      - '!**/.env'
+      - '!**/.env.*'
+      - '!**/*.pem'
+      - '!**/*.key'
+      - '!**/*.log'
+      - '!**/logs/**'
+      - '!**/checkpoints.json'
+      - '!**/threads.json'
+      - '!**/.npmrc'
+  - from: ../agent-core/node_modules
+    to: agent-core/node_modules
+    filter:
+      - '**/*'
+      - '!**/.package-lock.json'
+  - from: ../mcp
+    to: mcp
+    filter:
+      - '**/*'
+      - '!**/node_modules/**'
+      - '!**/.env'
+      - '!**/.env.*'
+      - '!**/*.pem'
+      - '!**/*.key'
+      - '!**/*.log'
+      - '!**/logs/**'
+      - '!**/checkpoints.json'
+      - '!**/threads.json'
+      - '!**/.npmrc'
+  - from: ../mcp/node_modules
+    to: mcp/node_modules
+    filter:
+      - '**/*'
+      - '!**/.package-lock.json'
+  - from: ../runtime
+    to: runtime
+    filter:
+      - '**/*'
+      - '!**/*.png'
+      - '!**/REVIEW.md'
+      - '!**/vm-shots/**'
+
+asar: true
+
+# 只打包、不发布：这里给一个占位 publish 配置，是因为 electron-builder 26 在
+# 「有 autoUpdate 元数据但 publishConfig 为 null」时会崩（Cannot read properties of null (reading 'channel')）。
+# 实际不推任何 Release —— 命令里始终带 --publish never。
+publish:
+  - provider: generic
+    url: https://example.invalid/agentworld
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  # 不加签名证书：跳过 rcedit/签名这一步，也避免联网拉 winCodeSign
+  signAndEditExecutable: false
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: AgentWorld
+  # 卸载时保留用户数据（logs/checkpoints）；本轮验收会手动清理
+  deleteAppDataOnUninstall: false
+  artifactName: ${productName}-Setup-${version}-${arch}.${ext}

@@ -3,12 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "description": "AgentWorld 桌面客户端（Electron + TypeScript 薄编排层）",
+  "author": "AgentWorld",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
@@ -35,6 +37,7 @@
     "@types/ssh2": "1.15.5",
     "@vitejs/plugin-react": "^5.2.0",
     "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
     "electron-vite": "6.0.0",
     "tailwindcss": "^4.3.5",
     "typescript": "5.9.3",
