@@ -93,7 +93,9 @@ function ensureAgent(): ChildProcess {
         const msg = JSON.parse(line) as {
           type?: string
           id?: string
+          threadId?: string
           event?: unknown
+          interrupt?: unknown
           result?: unknown
           message?: string
           requestId?: string
@@ -101,6 +103,7 @@ function ensureAgent(): ChildProcess {
           args?: unknown
           reason?: string
         }
+        // interrupted 只是「图暂停了」，任务还没结束，busy 保持为 true
         if (msg.type === 'done' || msg.type === 'error') busy = false
 
         // 高危命令审批：单独走一条通道，由渲染层弹窗询问用户
@@ -108,6 +111,7 @@ function ensureAgent(): ChildProcess {
           log.info('审批请求:', msg.tool, JSON.stringify(msg.args ?? {}).slice(0, 160))
           mainWindow?.webContents.send('aw:approval-request', {
             requestId: msg.requestId,
+            threadId: msg.threadId,
             tool: msg.tool,
             args: msg.args,
             reason: msg.reason
@@ -119,7 +123,9 @@ function ensureAgent(): ChildProcess {
         mainWindow?.webContents.send('aw:agent-event', {
           kind: msg.type,
           id: msg.id,
+          threadId: msg.threadId,
           event: msg.event,
+          interrupt: msg.interrupt,
           result: msg.result,
           message: msg.message
         })
@@ -329,8 +335,9 @@ app.whenReady().then(() => {
   // 审批结果：写回内核 stdin，由内核决定是否带 approved=true 重试
   ipcMain.handle('aw:approval-respond', (_e, requestId: unknown, approved: unknown, reason: unknown) => {
     if (typeof requestId !== 'string' || !agentProc?.stdin) return
+    // 审批决定 = LangGraph 的 resume：写回内核后图从 interrupt 处继续
     const payload = {
-      type: 'approval_response',
+      type: 'resume',
       requestId,
       approved: approved === true,
       reason: typeof reason === 'string' ? reason : undefined
@@ -344,7 +351,7 @@ app.whenReady().then(() => {
   })
 
   // 唯一的「执行」入口：只转发给内核子进程，主进程自己不跑任何命令
-  ipcMain.handle('aw:agent-run', (_event, message: unknown) => {
+  ipcMain.handle('aw:agent-run', (_event, message: unknown, threadIdRaw: unknown) => {
     if (typeof message !== 'string' || !message.trim()) return { error: '消息为空' }
     if (message.length > MAX_MESSAGE) return { error: `消息过长（上限 ${MAX_MESSAGE} 字符）` }
     if (busy) return { error: '上一条任务还在执行中' }
@@ -354,15 +361,18 @@ app.whenReady().then(() => {
 
     seq += 1
     const id = `r${seq}`
+    // thread_id 层级命名：主任务 task-<n>，将来子 agent 用 task-<n>/sub-<m>
+    const threadId =
+      typeof threadIdRaw === 'string' && /^[A-Za-z0-9._/-]{1,80}$/.test(threadIdRaw) ? threadIdRaw : `task-${seq}`
     busy = true
     try {
-      proc.stdin.write(JSON.stringify({ id, type: 'run', message }) + '\n')
+      proc.stdin.write(JSON.stringify({ id, type: 'run', message, threadId }) + '\n')
     } catch (err) {
       busy = false
       return { error: `内核写入失败：${String(err)}` }
     }
-    log.info('agent run 已下发:', id, message.slice(0, 120))
-    return { id }
+    log.info('agent run 已下发:', id, threadId, message.slice(0, 120))
+    return { id, threadId }
   })
 
   createWindow()

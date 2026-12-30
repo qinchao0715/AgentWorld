@@ -5,14 +5,18 @@ export interface AgentToolCall {
   args: Record<string, unknown>
 }
 
-export type AgentEvent =
+export type AgentEvent = { agentId?: string } & (
   | { type: 'mcp_connected' }
   | { type: 'tools_listed'; tools: string[] }
   | { type: 'tool_call'; name: string; args: Record<string, unknown> }
   | { type: 'tool_result'; name: string; output: string }
   | { type: 'tool_skipped'; name: string; args: Record<string, unknown> }
   | { type: 'assistant'; text: string }
+  | { type: 'approval_pending'; tool: string; args: Record<string, unknown>; reason: string }
+  | { type: 'approval_decided'; tool: string; approved: boolean }
+  | { type: 'approval_timeout'; tool: string }
   | ({ type: 'transfer_progress' } & TransferProgress)
+)
 
 /** M01：rsync 传输的实时进度（由 MCP 通知经内核转发） */
 export interface TransferProgress {
@@ -28,9 +32,11 @@ export interface TransferProgress {
 }
 
 export interface AgentPayload {
-  kind: 'event' | 'done' | 'error'
+  kind: 'event' | 'done' | 'error' | 'interrupted'
   id: string
+  threadId?: string
   event?: AgentEvent
+  interrupt?: { requestId: string; tool: string; args: Record<string, unknown>; reason: string }
   result?: { answer: string; model: string; toolCalls: AgentToolCall[] }
   message?: string
 }
@@ -100,6 +106,8 @@ export type TabEvent =
 
 export interface ApprovalRequest {
   requestId: string
+  /** 发起这次审批的线程（task-x / 将来 task-x/sub-m） */
+  threadId?: string
   tool: string
   args: Record<string, unknown>
   reason: string
@@ -130,7 +138,7 @@ declare global {
     vmConsoleUrl(): Promise<string>
     gatewayUrl(): Promise<string>
     health(): Promise<{ gateway: boolean }>
-    agentRun(message: string): Promise<{ id: string } | { error: string }>
+    agentRun(message: string, threadId?: string): Promise<{ id: string; threadId: string } | { error: string }>
     onAgentEvent(cb: (payload: AgentPayload) => void): () => void
     diffList(): Promise<DiffListResult>
     diffFile(path: string, scope?: DiffScope): Promise<FileDiff>

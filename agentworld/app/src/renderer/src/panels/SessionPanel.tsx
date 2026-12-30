@@ -7,7 +7,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { cn } from '@/lib/utils'
-import type { TransferProgress } from '@/aw'
+import type { ApprovalRequest, TransferProgress } from '@/aw'
+
+/** 执行相位：空闲 / 跑着 / 弹窗等你决定 / 你点了「稍后决定」（图仍停在 interrupt） */
+export type AgentPhase = 'idle' | 'running' | 'approval' | 'paused'
 
 export type TimelineItem =
   | { kind: 'user'; id: string; text: string }
@@ -31,6 +34,12 @@ interface Props {
   onOpenPath: (path: string) => void
   /** M01 传输进度（没有传输时为 null） */
   transfer: TransferProgress | null
+  /** LangGraph 迁移：执行相位（空闲/运行中/等待审批/已暂停） */
+  phase: AgentPhase
+  threadId: string | null
+  /** 「稍后决定」的审批请求：图仍停在 interrupt 上，可以继续审批 */
+  pausedRequest: ApprovalRequest | null
+  onReopenApproval: () => void
 }
 
 function fmtBytes(n: number): string {
@@ -134,7 +143,18 @@ const LinkedText = memo(function LinkedText({
   )
 })
 
-export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath, transfer }: Props): React.JSX.Element {
+export function SessionPanel({
+  items,
+  running,
+  onSend,
+  changedPaths,
+  onOpenPath,
+  transfer,
+  phase,
+  threadId,
+  pausedRequest,
+  onReopenApproval
+}: Props): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
@@ -148,6 +168,17 @@ export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath,
     setDraft('')
     onSend(text)
   }
+
+  // 输入框只在空闲时可写：运行中/等待审批/已暂停都还在同一条 thread 上
+  const locked = phase !== 'idle'
+  const placeholder =
+    phase === 'paused'
+      ? '已暂停：先处理上面的审批，再发新指令'
+      : phase === 'approval'
+        ? '等待你确认审批…'
+        : running
+          ? 'Agent 正在执行…'
+          : '输入指令，回车发送'
 
   return (
     <div className="flex h-full flex-col">
@@ -214,11 +245,25 @@ export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath,
 
       {transfer && <TransferBar transfer={transfer} />}
 
+      {(phase !== 'idle' || threadId) && (
+        <div className="flex items-center gap-2 border-t border-border bg-muted/30 px-4 py-1.5 text-[11px]">
+          <Badge variant={phase === 'paused' || phase === 'approval' ? 'secondary' : 'outline'}>
+            {phase === 'running' ? '运行中' : phase === 'approval' ? '等待审批' : phase === 'paused' ? '已暂停' : '空闲'}
+          </Badge>
+          {threadId && <span className="font-mono text-muted-foreground">{threadId}</span>}
+          {phase === 'paused' && pausedRequest && (
+            <Button size="xs" variant="secondary" className="ml-auto" onClick={onReopenApproval}>
+              继续审批（{pausedRequest.tool}）
+            </Button>
+          )}
+        </div>
+      )}
+
       <div className="flex items-center gap-2 border-t border-border bg-card px-4 py-3">
         <Input
           value={draft}
-          placeholder={running ? 'Agent 正在执行…' : '输入指令，回车发送'}
-          disabled={running}
+          placeholder={placeholder}
+          disabled={locked}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -227,7 +272,7 @@ export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath,
             }
           }}
         />
-        <Button disabled={running || !draft.trim()} onClick={submit}>
+        <Button disabled={locked || !draft.trim()} onClick={submit}>
           {running ? '执行中' : '发送'}
         </Button>
       </div>

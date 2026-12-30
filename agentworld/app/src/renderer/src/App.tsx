@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { SessionPanel, type TimelineItem } from '@/panels/SessionPanel'
+import { SessionPanel, type AgentPhase, type TimelineItem } from '@/panels/SessionPanel'
 import { DiffPanel } from '@/panels/DiffPanel'
 import { BrowserPanel } from '@/panels/BrowserPanel'
 import { VmPanel } from '@/panels/VmPanel'
@@ -34,6 +34,12 @@ export function App(): React.JSX.Element {
   const [diffJump, setDiffJump] = useState<DiffJump | null>(null)
   // M01：传输进度（上传/下载），由内核转发 MCP 通知得到
   const [transfer, setTransfer] = useState<TransferProgress | null>(null)
+  // LangGraph 迁移：把执行状态拆成四相，区分「跑着 / 弹窗等你 / 你点了稍后决定」
+  const [phase, setPhase] = useState<AgentPhase>('idle')
+  const [threadId, setThreadId] = useState<string | null>(null)
+  // 「稍后决定」的审批：图仍停在 interrupt 上，120 秒内可以从会话页继续
+  const [deferred, setDeferred] = useState<ApprovalRequest | null>(null)
+  const [approvalRemaining, setApprovalRemaining] = useState<number | null>(null)
   const seq = useRef(0)
 
   const nextId = useCallback((prefix: string) => {
@@ -70,19 +76,49 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     return window.aw.onApprovalRequest((request) => {
       setPending(request)
+      setPhase('approval')
+      setApprovalRemaining(120)
     })
   }, [])
+
+  // 审批等待倒计时（120 秒后内核按拒绝处理），只在弹窗/暂停时走
+  useEffect(() => {
+    if (!pending) return
+    const timer = setInterval(() => {
+      setApprovalRemaining((prev) => (prev === null ? null : Math.max(0, prev - 1)))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [pending])
 
   const decide = useCallback(
     (approved: boolean) => {
       const request = pending
       if (!request) return
       setPending(null)
+      setDeferred(null)
+      setApprovalRemaining(null)
+      setPhase('running')
       void window.aw.approvalRespond(request.requestId, approved)
       setApprovals((prev) => [...prev, { ...request, approved, at: Date.now() }])
     },
     [pending]
   )
+
+  // 稍后决定：只收起弹窗，图仍停在 interrupt 上（不改变内核状态）
+  const postpone = useCallback(() => {
+    if (!pending) return
+    setDeferred(pending)
+    setPending(null)
+    setApprovalRemaining(null)
+    setPhase('paused')
+  }, [pending])
+
+  const reopenApproval = useCallback(() => {
+    if (!deferred) return
+    setPending(deferred)
+    setPhase('approval')
+    setApprovalRemaining(120)
+  }, [deferred])
 
   useEffect(() => {
     return window.aw.onAgentEvent((payload: AgentPayload) => {
@@ -128,11 +164,42 @@ export function App(): React.JSX.Element {
           return
         }
 
+        // 图在工具处 interrupt：内核已把弹窗请求单独发过来，这里只更新时间线提示
+        if (ev.type === 'approval_pending') {
+          setPhase('approval')
+          return
+        }
+
+        if (ev.type === 'approval_decided') {
+          setPhase('running')
+          setApprovalRemaining(null)
+          return
+        }
+
+        if (ev.type === 'approval_timeout') {
+          setApprovalRemaining(null)
+          setPending(null)
+          setDeferred(null)
+          setPhase('running')
+          setItems((prev) => [
+            ...prev,
+            { kind: 'notice', id: nextId('notice'), text: `审批超时（${ev.tool}），已按拒绝处理` }
+          ])
+          return
+        }
+
+        return
+      }
+
+      if (payload.kind === 'interrupted') {
+        setThreadId(payload.threadId ?? null)
         return
       }
 
       if (payload.kind === 'error') {
         setRunning(false)
+        setPhase('idle')
+        setApprovalRemaining(null)
         setItems((prev) => [
           ...prev,
           { kind: 'notice', id: nextId('notice'), text: `运行失败：${payload.message ?? '未知错误'}` }
@@ -142,6 +209,8 @@ export function App(): React.JSX.Element {
 
       if (payload.kind === 'done') {
         setRunning(false)
+        setPhase('idle')
+        setApprovalRemaining(null)
         // 跑完一轮后刷新改动列表：会话里新出现的路径马上能点
         void refreshDiff()
       }
@@ -153,15 +222,20 @@ export function App(): React.JSX.Element {
       if (!text.trim() || running) return
       setItems((prev) => [...prev, { kind: 'user', id: nextId('user'), text }])
       setRunning(true)
+      setPhase('running')
       setTransfer(null)
       try {
         const res = await window.aw.agentRun(text)
         if ('error' in res) {
           setRunning(false)
+          setPhase('idle')
           setItems((prev) => [...prev, { kind: 'notice', id: nextId('notice'), text: res.error }])
+        } else {
+          setThreadId(res.threadId)
         }
       } catch (err) {
         setRunning(false)
+        setPhase('idle')
         setItems((prev) => [
           ...prev,
           { kind: 'notice', id: nextId('notice'), text: `发送失败：${String(err)}` }
@@ -204,6 +278,10 @@ export function App(): React.JSX.Element {
             changedPaths={changedPaths}
             onOpenPath={(path) => void openDiffPath(path)}
             transfer={transfer}
+            phase={phase}
+            threadId={threadId}
+            pausedRequest={deferred}
+            onReopenApproval={reopenApproval}
           />
         )}
         {tab === 'diff' && (
@@ -220,7 +298,14 @@ export function App(): React.JSX.Element {
         {tab === 'approval' && <ApprovalPanel records={approvals} />}
       </main>
 
-      {pending && <ApprovalDialog request={pending} onDecide={decide} />}
+      {pending && (
+        <ApprovalDialog
+          request={pending}
+          onDecide={decide}
+          onPostpone={postpone}
+          remainingSec={approvalRemaining}
+        />
+      )}
     </div>
   )
 }

@@ -6,8 +6,8 @@ const api = {
   vmConsoleUrl: (): Promise<string> => ipcRenderer.invoke('aw:vm-console-url'),
   gatewayUrl: (): Promise<string> => ipcRenderer.invoke('aw:gateway-url'),
   health: (): Promise<{ gateway: boolean }> => ipcRenderer.invoke('aw:health'),
-  agentRun: (message: string): Promise<{ id: string } | { error: string }> =>
-    ipcRenderer.invoke('aw:agent-run', message),
+  agentRun: (message: string, threadId?: string): Promise<{ id: string; threadId: string } | { error: string }> =>
+    ipcRenderer.invoke('aw:agent-run', message, threadId),
   diffList: (): Promise<unknown> => ipcRenderer.invoke('aw:diff-list'),
   diffFile: (path: string, scope?: 'head' | 'index'): Promise<unknown> =>
     ipcRenderer.invoke('aw:diff-file', path, scope ?? 'head'),
