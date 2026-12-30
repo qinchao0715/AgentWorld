@@ -29,9 +29,27 @@ function LineStat({ additions, deletions }: { additions: number; deletions: numb
   )
 }
 
-export function DiffPanel(): React.JSX.Element {
-  const [list, setList] = useState<DiffListResult | null>(null)
-  const [active, setActive] = useState<string | null>(null)
+export interface DiffJump {
+  path: string
+  ok: boolean
+}
+
+interface Props {
+  /** 列表与选中文件由 App 持有：会话页点路径跳过来时才能落到同一个文件上 */
+  list: DiffListResult | null
+  active: string | null
+  onActive: (path: string | null) => void
+  onRefresh: () => Promise<DiffListResult>
+  jump: DiffJump | null
+}
+
+/** 多文件并排时按内容给高度（不再固定 380px）：行数多的高一点，但不超过可视范围 */
+function blockHeight(original: string, modified: string): number {
+  const lines = Math.max(original.split('\n').length, modified.split('\n').length)
+  return Math.min(Math.max(lines * 18 + 24, 140), 560)
+}
+
+export function DiffPanel({ list, active, onActive, onRefresh, jump }: Props): React.JSX.Element {
   const [multi, setMulti] = useState<string[]>([])
   const [diffs, setDiffs] = useState<Record<string, FileDiff>>({})
   const [mode, setMode] = useState<DiffMode>('side')
@@ -39,6 +57,8 @@ export function DiffPanel(): React.JSX.Element {
   const [stats, setStats] = useState<DiffStats>({ count: 0, index: -1 })
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const [bulkBusy, setBulkBusy] = useState<'stage' | 'discard' | null>(null)
+  const [confirmAll, setConfirmAll] = useState(false)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const [tick, setTick] = useState(0)
@@ -50,21 +70,23 @@ export function DiffPanel(): React.JSX.Element {
 
   const refresh = useCallback(async () => {
     setLoading(true)
-    const result = await window.aw.diffList()
+    const result = await onRefresh()
     setLoading(false)
-    setList(result)
-
     const next = result.files ?? []
     setMulti((prev) => prev.filter((p) => next.some((f) => f.path === p)))
-    setActive((prev) => (prev && next.some((f) => f.path === prev) ? prev : (next[0]?.path ?? null)))
     setTick((t) => t + 1)
-  }, [])
+  }, [onRefresh])
 
   useEffect(() => {
     void refresh()
-    // 只在首次挂载时拉列表，后续用按钮/动作触发刷新
+    // 只在挂载时拉一次列表，后续用按钮/动作触发刷新
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    if (jump) setNotice({ ok: jump.ok, text: jump.ok ? `已定位：${jump.path}` : `改动列表里没有：${jump.path}` })
+  }, [jump])
+
 
   const wantedKey = wanted.join('|')
   useEffect(() => {
@@ -107,6 +129,25 @@ export function DiffPanel(): React.JSX.Element {
     [refresh]
   )
 
+  const runAll = useCallback(
+    async (action: 'stage' | 'discard') => {
+      setBulkBusy(action)
+      const result = await window.aw.diffActionAll(action)
+      setBulkBusy(null)
+      setConfirmAll(false)
+      if (result?.error) {
+        setNotice({ ok: false, text: result.error })
+        return
+      }
+      const label = action === 'stage' ? '全部暂存' : '全部撤销'
+      const failed = result.failed ? `，失败 ${result.failed}` : ''
+      setNotice({ ok: true, text: `${label}：${result.count ?? 0} 个文件${failed}（${result.ms ?? 0}ms）` })
+      if (action === 'discard') setMulti([])
+      await refresh()
+    },
+    [refresh]
+  )
+
   const toggleMulti = (path: string): void => {
     setMulti((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]))
   }
@@ -143,6 +184,41 @@ export function DiffPanel(): React.JSX.Element {
           )}
         </div>
 
+        <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={bulkBusy !== null || files.length === 0}
+            title="暂存所有改动（逐个文件 git add）"
+            onClick={() => void runAll('stage')}
+          >
+            <ArrowUpToLine className="h-3 w-3" />
+            全部暂存
+          </Button>
+          {confirmAll ? (
+            <>
+              <Button size="xs" variant="destructive" disabled={bulkBusy !== null} onClick={() => void runAll('discard')}>
+                确认全部撤销
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setConfirmAll(false)}>
+                取消
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={bulkBusy !== null || files.length === 0}
+              title="撤销所有改动（未跟踪文件会被删除，需二次确认）"
+              onClick={() => setConfirmAll(true)}
+            >
+              <Undo2 className="h-3 w-3" />
+              全部撤销
+            </Button>
+          )}
+          {bulkBusy && <span className="ml-auto text-[10px] text-muted-foreground">处理中…</span>}
+        </div>
+
         <ScrollArea className="min-h-0 flex-1">
           <div className="flex flex-col gap-0.5 p-2">
             {list?.error && <p className="p-2 text-xs text-destructive">{list.error}</p>}
@@ -167,7 +243,7 @@ export function DiffPanel(): React.JSX.Element {
                     checked={checked}
                     onChange={() => toggleMulti(file.path)}
                   />
-                  <button className="min-w-0 flex-1 text-left" onClick={() => setActive(file.path)}>
+                  <button className="min-w-0 flex-1 text-left" onClick={() => onActive(file.path)}>
                     <span className="block truncate font-mono text-xs">{file.path}</span>
                     <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
                       <span>{statusLabel(file)}</span>
@@ -333,7 +409,7 @@ export function DiffPanel(): React.JSX.Element {
                     {d?.error ? (
                       <p className="p-3 text-xs text-destructive">{d.error}</p>
                     ) : d ? (
-                      <div className="h-[380px]">
+                      <div style={{ height: blockHeight(d.original, d.modified) }}>
                         <MonacoDiff
                           key={`${d.path}:${d.scope}`}
                           path={d.path}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,8 @@ import { BrowserPanel } from '@/panels/BrowserPanel'
 import { VmPanel } from '@/panels/VmPanel'
 import { ApprovalPanel } from '@/panels/ApprovalPanel'
 import { ApprovalDialog } from '@/components/ApprovalDialog'
-import type { AgentPayload, ApprovalRecord, ApprovalRequest } from './aw'
+import type { DiffJump } from '@/panels/DiffPanel'
+import type { AgentPayload, ApprovalRecord, ApprovalRequest, DiffListResult } from './aw'
 
 type TabKey = 'session' | 'diff' | 'browser' | 'vm' | 'approval'
 
@@ -27,12 +28,37 @@ export function App(): React.JSX.Element {
   const [running, setRunning] = useState(false)
   const [pending, setPending] = useState<ApprovalRequest | null>(null)
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([])
+  // M06：Diff 的列表与选中文件放在 App，会话页点路径才能和 Diff 页签看到同一个文件
+  const [diffList, setDiffList] = useState<DiffListResult | null>(null)
+  const [diffActive, setDiffActive] = useState<string | null>(null)
+  const [diffJump, setDiffJump] = useState<DiffJump | null>(null)
   const seq = useRef(0)
 
   const nextId = useCallback((prefix: string) => {
     seq.current += 1
     return `${prefix}-${seq.current}`
   }, [])
+
+  // Diff 列表的唯一来源：DiffPanel 的刷新与「会话里点路径」都走这里，
+  // 保证「当前选中的文件」在两个页签之间是同一份状态。
+  const refreshDiff = useCallback(async () => {
+    const result = await window.aw.diffList()
+    setDiffList(result)
+    const files = result.files ?? []
+    setDiffActive((prev) => (prev && files.some((f) => f.path === prev) ? prev : (files[0]?.path ?? null)))
+    return result
+  }, [])
+
+  const openDiffPath = useCallback(
+    async (path: string) => {
+      const result = await refreshDiff()
+      const found = (result.files ?? []).some((f) => f.path === path)
+      if (found) setDiffActive(path)
+      setDiffJump({ path, ok: found })
+      setTab('diff')
+    },
+    [refreshDiff]
+  )
 
   useEffect(() => {
     void window.aw.health().then(({ gateway: ok }) => setGateway(ok))
@@ -109,9 +135,11 @@ export function App(): React.JSX.Element {
 
       if (payload.kind === 'done') {
         setRunning(false)
+        // 跑完一轮后刷新改动列表：会话里新出现的路径马上能点
+        void refreshDiff()
       }
     })
-  }, [nextId])
+  }, [nextId, refreshDiff])
 
   const handleSend = useCallback(
     async (text: string) => {
@@ -135,9 +163,10 @@ export function App(): React.JSX.Element {
     [nextId, running]
   )
 
+  const changedPaths = useMemo(() => (diffList?.files ?? []).map((f) => f.path), [diffList])
+
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center gap-4 border-b border-border bg-card px-4 py-2">
+    <div className="flex h-full flex-col">      <header className="flex items-center gap-4 border-b border-border bg-card px-4 py-2">
         <span className="text-sm font-semibold tracking-wide">AgentWorld</span>
         <nav className="flex gap-1">
           {TABS.map((t) => (
@@ -159,8 +188,24 @@ export function App(): React.JSX.Element {
       </header>
 
       <main className="min-h-0 flex-1">
-        {tab === 'session' && <SessionPanel items={items} running={running} onSend={handleSend} />}
-        {tab === 'diff' && <DiffPanel />}
+        {tab === 'session' && (
+          <SessionPanel
+            items={items}
+            running={running}
+            onSend={handleSend}
+            changedPaths={changedPaths}
+            onOpenPath={(path) => void openDiffPath(path)}
+          />
+        )}
+        {tab === 'diff' && (
+          <DiffPanel
+            list={diffList}
+            active={diffActive}
+            onActive={setDiffActive}
+            onRefresh={refreshDiff}
+            jump={diffJump}
+          />
+        )}
         {tab === 'browser' && <BrowserPanel />}
         {tab === 'vm' && <VmPanel />}
         {tab === 'approval' && <ApprovalPanel records={approvals} />}

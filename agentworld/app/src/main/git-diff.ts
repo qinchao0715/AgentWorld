@@ -229,3 +229,28 @@ export async function applyGitAction(
     return { error: `${label}失败：${(err as Error).message}` }
   }
 }
+
+export type GitBulkAction = 'stage' | 'discard'
+
+/**
+ * 全部暂存 / 全部撤销：逐个文件复用 applyGitAction（还是同一套路径护栏），
+ * 不用 `git add -A` / `git clean -fd`——后者会顺手动到列表之外的路径。
+ */
+export async function applyGitActionAll(
+  action: GitBulkAction
+): Promise<{ ok: true; action: GitBulkAction; count: number; failed: number; ms: number } | { error: string }> {
+  if (action !== 'stage' && action !== 'discard') return { error: '未知动作' }
+  const listed = await listChangedFiles()
+  if ('error' in listed) return { error: listed.error }
+  if (listed.files.length === 0) return { error: '没有可操作的改动' }
+
+  const started = Date.now()
+  let count = 0
+  let failed = 0
+  for (const file of listed.files) {
+    const r = await applyGitAction(file.path, action)
+    if ('error' in r) failed += 1
+    else count += 1
+  }
+  return { ok: true, action, count, failed, ms: Date.now() - started }
+}

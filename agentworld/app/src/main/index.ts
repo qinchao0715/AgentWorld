@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import log from 'electron-log/main'
 
-import { applyGitAction, listChangedFiles, readFileDiff } from './git-diff'
+import { applyGitAction, applyGitActionAll, listChangedFiles, readFileDiff } from './git-diff'
 import { BrowserTabs } from './browser-tabs'
 
 // 架构红线：Electron 主进程只做「转发 + 展示」，绝不执行 Agent 生成的命令。
@@ -241,6 +241,12 @@ app.whenReady().then(() => {
     if (action !== 'stage' && action !== 'unstage' && action !== 'discard') return { error: '未知动作' }
     log.info('[diff] action', action, path)
     return applyGitAction(path, action)
+  })
+  // M03：全部暂存 / 全部撤销（只允许 stage|discard，逐个文件走同一套护栏）
+  ipcMain.handle('aw:diff-action-all', (_event, action: unknown) => {
+    if (action !== 'stage' && action !== 'discard') return { error: '未知动作' }
+    log.info('[diff] action-all', action)
+    return applyGitActionAll(action)
   })
 
   // M02：内置浏览器多标签（每个标签都是一个 WebContentsView）

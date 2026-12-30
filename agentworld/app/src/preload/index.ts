@@ -13,6 +13,8 @@ const api = {
     ipcRenderer.invoke('aw:diff-file', path, scope ?? 'head'),
   diffAction: (path: string, action: 'stage' | 'unstage' | 'discard'): Promise<unknown> =>
     ipcRenderer.invoke('aw:diff-action', { path, action }),
+  diffActionAll: (action: 'stage' | 'discard'): Promise<unknown> =>
+    ipcRenderer.invoke('aw:diff-action-all', action),
   tabCreate: (url?: string): Promise<unknown> => ipcRenderer.invoke('aw:tab-create', url),
   tabEnsure: (url?: string): Promise<unknown> => ipcRenderer.invoke('aw:tab-ensure', url),
   tabList: (): Promise<unknown> => ipcRenderer.invoke('aw:tab-list'),

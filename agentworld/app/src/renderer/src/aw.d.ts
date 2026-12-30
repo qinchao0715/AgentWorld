@@ -63,6 +63,15 @@ export interface GitActionResult {
   error?: string
 }
 
+export interface GitActionAllResult {
+  ok?: true
+  action?: 'stage' | 'discard'
+  count?: number
+  failed?: number
+  ms?: number
+  error?: string
+}
+
 export interface BrowserTabInfo {
   id: string
   url: string
@@ -112,6 +121,7 @@ declare global {
     diffList(): Promise<DiffListResult>
     diffFile(path: string, scope?: DiffScope): Promise<FileDiff>
     diffAction(path: string, action: GitAction): Promise<GitActionResult>
+    diffActionAll(action: 'stage' | 'discard'): Promise<GitActionAllResult>
     tabCreate(url?: string): Promise<{ id?: string; error?: string }>
     tabEnsure(
       url?: string

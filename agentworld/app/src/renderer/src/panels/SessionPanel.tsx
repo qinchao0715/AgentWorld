@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -23,9 +23,68 @@ interface Props {
   items: TimelineItem[]
   running: boolean
   onSend: (text: string) => void
+  /** 当前工作区里真的有改动的文件；只有这些路径才做成可点击的跳转 */
+  changedPaths: string[]
+  onOpenPath: (path: string) => void
 }
 
-export function SessionPanel({ items, running, onSend }: Props): React.JSX.Element {
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * M06：把工具结果里出现的「已改动文件路径」渲染成可点击的按钮。
+ * 只认 Diff 列表里存在的路径（点过去才有东西可看），长路径优先匹配，避免被短前缀切碎。
+ */
+const LinkedText = memo(function LinkedText({
+  text,
+  paths,
+  onOpen
+}: {
+  text: string
+  paths: string[]
+  onOpen: (path: string) => void
+}): React.JSX.Element {
+  const parts = useMemo(() => {
+    const out: Array<{ text: string; hit?: string }> = []
+    if (!text) return out
+    if (paths.length === 0) return [{ text }]
+
+    const sorted = [...paths].sort((a, b) => b.length - a.length)
+    const re = new RegExp(`(?:${sorted.map(escapeRe).join('|')})`, 'g')
+    let last = 0
+    for (const m of text.matchAll(re)) {
+      const at = m.index ?? 0
+      if (at > last) out.push({ text: text.slice(last, at) })
+      out.push({ text: m[0], hit: m[0] })
+      last = at + m[0].length
+    }
+    if (last < text.length) out.push({ text: text.slice(last) })
+    return out
+  }, [text, paths])
+
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.hit ? (
+          <button
+            key={i}
+            type="button"
+            className="cursor-pointer text-primary underline decoration-dotted underline-offset-2 hover:decoration-solid"
+            title={`在 Diff 页签查看 ${part.hit}`}
+            onClick={() => onOpen(part.hit as string)}
+          >
+            {part.text}
+          </button>
+        ) : (
+          <span key={i}>{part.text}</span>
+        )
+      )}
+    </>
+  )
+})
+
+export function SessionPanel({ items, running, onSend, changedPaths, onOpenPath }: Props): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
@@ -88,11 +147,11 @@ export function SessionPanel({ items, running, onSend }: Props): React.JSX.Eleme
                 </CardHeader>
                 <CardContent className="px-3">
                   <pre className="mb-2 overflow-x-auto rounded bg-background/60 p-2 text-[11px] text-muted-foreground">
-                    {JSON.stringify(item.args, null, 2)}
+                    <LinkedText text={JSON.stringify(item.args, null, 2)} paths={changedPaths} onOpen={onOpenPath} />
                   </pre>
                   {item.output && (
                     <pre className="max-h-64 overflow-auto rounded bg-background/60 p-2 text-[11px] whitespace-pre-wrap">
-                      {item.output}
+                      <LinkedText text={item.output} paths={changedPaths} onOpen={onOpenPath} />
                     </pre>
                   )}
                 </CardContent>
