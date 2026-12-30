@@ -14,6 +14,11 @@ const VNC_BASE = process.env.AW_VNC_URL ?? 'http://localhost:6080/vnc.html'
 const VNC_PASS = process.env.AW_VNC_PASS ?? 'awvnc123'
 const GATEWAY = process.env.AW_GATEWAY_URL ?? 'http://127.0.0.1:4000'
 
+// M02：把内置浏览器（每个标签都是独立 page target）暴露到本机 CDP，MCP 的 browser_* 工具靠它
+// 操作真实页面。只监听回环地址，不对外暴露；AW_CDP_PORT=off 可关闭。
+const CDP_PORT = process.env.AW_CDP_PORT ?? '9222'
+if (CDP_PORT !== 'off') app.commandLine.appendSwitch('remote-debugging-port', CDP_PORT)
+
 // 内核宿主进程（与 Electron 完全分离，主进程不 import 它，避免把执行逻辑带进 Electron）
 const NODE_BIN = process.env.AW_NODE ?? 'node'
 const AGENT_CORE_DIR = resolve(__dirname, '../../../agent-core')
@@ -264,6 +269,16 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('aw:tab-panel-visible', (_e, visible: unknown) => {
     if (typeof visible === 'boolean') browserTabs?.setPanelVisible(visible)
+  })
+  // Agent 驱动浏览器时的临时上屏：面板不在前台也能截到真实画面，截完立刻还原
+  ipcMain.handle('aw:tab-agent-overlay', (_e, needle: unknown) =>
+    browserTabs?.revealForAgent(typeof needle === 'string' && needle ? needle : null) ?? {
+      overlayed: false,
+      activeId: null
+    }
+  )
+  ipcMain.handle('aw:tab-agent-restore', () => {
+    browserTabs?.releaseAgentReveal()
   })
 
   // M05：任务虚拟机生命周期（与 MCP 的 vm_* 工具共用 mcp/vm-ops.js 的校验与脚本护栏）

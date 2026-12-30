@@ -22,6 +22,10 @@ const api = {
     ipcRenderer.invoke('aw:tab-bounds', rect),
   tabSetPanelVisible: (visible: boolean): Promise<void> =>
     ipcRenderer.invoke('aw:tab-panel-visible', visible),
+  // Agent 截图时临时把标签上屏（只有 MCP 工具会用到，渲染层不调用）
+  tabAgentOverlay: (needle?: string | null): Promise<{ overlayed: boolean; activeId: string | null }> =>
+    ipcRenderer.invoke('aw:tab-agent-overlay', needle ?? null),
+  tabAgentRestore: (): Promise<void> => ipcRenderer.invoke('aw:tab-agent-restore'),
   vmList: (): Promise<unknown> => ipcRenderer.invoke('aw:vm-list'),
   vmCreate: (opts: { name?: string; memoryMiB?: number }): Promise<unknown> =>
     ipcRenderer.invoke('aw:vm-create', opts),

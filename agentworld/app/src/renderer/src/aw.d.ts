@@ -101,6 +101,8 @@ declare global {
     tabAction(id: string, kind: 'back' | 'forward' | 'reload' | 'stop'): Promise<void>
     tabSetBounds(rect: { x: number; y: number; width: number; height: number }): Promise<void>
     tabSetPanelVisible(visible: boolean): Promise<void>
+    tabAgentOverlay(needle?: string | null): Promise<{ overlayed: boolean; activeId: string | null }>
+    tabAgentRestore(): Promise<void>
     vmList(): Promise<VmReply<VmInfo[]>>
     vmCreate(opts: { name?: string; memoryMiB?: number }): Promise<
       VmReply<{ name: string; ip: string; mac: string; vnc: string; disk: string; ms: number }>

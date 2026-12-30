@@ -1,6 +1,7 @@
 // MCP Server 自测：以真实 stdio 客户端身份连接 server.js，逐个调用工具并打印结果。
 // 用法：node selftest.js
 import { existsSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -139,6 +140,109 @@ show('shell_exec: 绝对禁止（带批准也不行）', await client.callTool({
 /** 长任务（克隆/快照/销毁）走单独的超时，避免客户端 60s 默认值误判 */
 const call = (name, args, opts = { timeout: 600000 }) =>
   client.callTool({ name, arguments: args }, undefined, opts)
+
+// ---- 内置浏览器（M02）：CDP 操作客户端里真实渲染的页面 ----
+// 前提：宿主的 Electron 客户端在跑（默认带 AW_CDP_PORT=9222）。不可达时打印 SKIP，不影响其它用例。
+const APP_PAGE_MARK = 'out/renderer/index.html'
+const CDP_PORT = process.env.AW_CDP_PORT ?? '9222'
+
+/** 借客户端自己的浏览器页签机制开标签（MCP 的 browser_* 只管操作，不负责建标签） */
+function evalInApp(expression) {
+  return new Promise((resolve, reject) => {
+    void (async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`, { signal: AbortSignal.timeout(3000) })
+        const list = await res.json()
+        const app = list.find((t) => t.type === 'page' && String(t.url).includes(APP_PAGE_MARK))
+        if (!app) return reject(new Error('找不到客户端主界面'))
+        const ws = new WebSocket(app.webSocketDebuggerUrl)
+        const timer = setTimeout(() => {
+          try {
+            ws.close()
+          } catch {
+            // 已关闭
+          }
+          reject(new Error('CDP 求值超时'))
+        }, 15000)
+        ws.onopen = () =>
+          ws.send(
+            JSON.stringify({
+              id: 1,
+              method: 'Runtime.evaluate',
+              params: { expression, awaitPromise: true, returnByValue: true, userGesture: true }
+            })
+          )
+        ws.onmessage = (ev) => {
+          const msg = JSON.parse(ev.data)
+          if (msg.id !== 1) return
+          clearTimeout(timer)
+          ws.close()
+          if (msg.error) reject(new Error(msg.error.message))
+          else resolve(msg.result?.result?.value)
+        }
+        ws.onerror = () => {
+          clearTimeout(timer)
+          reject(new Error('CDP 连接失败'))
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })()
+  })
+}
+
+{
+  const listRes = await call('browser_list', {}, { timeout: 30000 })
+  show('browser_list', listRes)
+  if (listRes.isError) {
+    console.log('SKIP 浏览器工具：内置浏览器调试端口不可达（启动 Electron 时会默认开放 AW_CDP_PORT）')
+  } else {
+    const BROWSER_PAGE = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>AW 浏览器自测页</title></head>
+<body><h1>AgentWorld 浏览器自测页</h1>
+<input id="q" placeholder="输入点什么"><button id="go">提交</button><p id="out">init</p>
+<script>document.getElementById('go').addEventListener('click', () => {
+  document.getElementById('out').textContent = 'clicked:' + document.getElementById('q').value
+})</script></body></html>`
+
+    const port = 18000 + (process.pid % 500)
+    const siteServer = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(BROWSER_PAGE)
+    })
+    await new Promise((r) => siteServer.listen(port, '127.0.0.1', r))
+    const url = `http://127.0.0.1:${port}/`
+    // 用 URL 片段锁定我们自己开的标签，避免动到用户已有的页签
+    const tab = `127.0.0.1:${port}`
+
+    try {
+      console.log('开测试标签:', JSON.stringify(await evalInApp(`window.aw.tabCreate(${JSON.stringify(url)})`)))
+      await new Promise((r) => setTimeout(r, 1500))
+
+      show('browser_navigate: 非 http(s) 应拒绝', await call('browser_navigate', { url: 'file:///C:/Windows/win.ini' }))
+      show('browser_navigate: 测试页', await call('browser_navigate', { url, tab }))
+      show('browser_text: 整页', await call('browser_text', { tab, maxChars: 400 }))
+
+      show('browser_type: 未批准应 NEED_APPROVAL', await call('browser_type', { selector: '#q', text: 'hello agent', tab }))
+      show('browser_type: 批准后输入', await call('browser_type', { selector: '#q', text: 'hello agent', tab, approved: true }))
+
+      show('browser_click: 未批准应 NEED_APPROVAL', await call('browser_click', { selector: '#go', tab }))
+      show('browser_click: 批准后点击', await call('browser_click', { selector: '#go', tab, approved: true }))
+
+      const afterClick = await call('browser_text', { selector: '#out', tab })
+      show('browser_text: 点击结果', afterClick)
+      console.log(`ASSERT 点击生效: ${textOf(afterClick).includes('clicked:hello agent')}`)
+
+      const browserShot = await call('browser_screenshot', { tab }, { timeout: 60000 })
+      show('browser_screenshot', browserShot)
+      const browserShotFile = (textOf(browserShot).match(/^FILE: (.+)$/m) ?? [])[1]
+      console.log(`ASSERT 浏览器截图落盘: ${browserShotFile ? existsSync(browserShotFile.trim()) : false}`)
+
+      show('browser_text: 不存在的选择器', await call('browser_text', { selector: '#nope', tab }))
+    } finally {
+      siteServer.close()
+    }
+  }
+}
 
 // ---- 虚拟机工具（M05）：创建 → 列表 → 截图 → 关机/开机 → 快照 → 销毁（归档） ----
 const vmName = `aw-st-${Date.now().toString(36)}`

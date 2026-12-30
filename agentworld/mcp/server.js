@@ -35,6 +35,16 @@ const REPO_ROOT = process.env.AW_REPO_ROOT ?? join(HERE, '..', '..')
 // ---- 虚拟机（任务克隆）链路 ----
 // 具体动作与身份护栏在 vm-ops.js（与 Electron 虚拟机页签共用同一份实现），
 // 这里只负责「参数校验 + 审批口径 + 结果格式」，不再重复写一遍脚本调用。
+// ---- 内置浏览器（M02）：真实渲染 + 交互走 CDP，只读抓正文仍走 web_fetch ----
+import {
+  listTabs,
+  navigate as navigateBrowser,
+  readText as readBrowserText,
+  click as clickBrowser,
+  typeText as typeBrowserText,
+  screenshot as screenshotBrowser
+} from './browser-cdp.js'
+
 import {
   MAIN_DOMAIN,
   VM_NAME_RE,
@@ -398,6 +408,235 @@ server.registerTool(
     }
   }
 )
+
+// ---- 内置浏览器（M02）：通过 CDP 操作客户端里真实渲染的页面 ----
+// 与 web_fetch 的分工：web_fetch 只读抓 HTML 正文（不执行 JS、不渲染）；browser_* 操作真实页面
+// （需要登录态、JS 渲染、点击、输入、截图时用它）。两者都不碰 guest VM。
+
+/** 浏览器导航的地址护栏：只允许 http/https（允许内网/本机——它是用户自己浏览器里的页签，不是 SSRF 面） */
+function assertBrowserUrl(raw) {
+  let u
+  try {
+    u = new URL(String(raw))
+  } catch {
+    throw new Error('URL 解析失败，需要形如 https://example.com/page')
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('仅支持 http / https 地址')
+  return u
+}
+
+server.registerTool(
+  'browser_list',
+  {
+    title: '列出内置浏览器标签',
+    description:
+      '列出客户端「浏览器」页签里当前真实打开的网页标签（标题 + URL）。只读。' +
+      'browser_navigate/browser_text/browser_click/browser_type/browser_screenshot 的 tab 参数可传这里的 URL 片段来指定标签。' +
+      '只读抓正文不需要界面时请改用 web_fetch。'
+  },
+  async () => {
+    const started = Date.now()
+    let tabs
+    try {
+      tabs = await listTabs()
+    } catch (err) {
+      log({ tool: 'browser_list', decision: 'error', reason: err.message, ms: Date.now() - started })
+      return textResult(`无法列出标签：${err.message}`, true)
+    }
+    log({ tool: 'browser_list', count: tabs.length, ms: Date.now() - started })
+    if (tabs.length === 0) return textResult('（内置浏览器没有打开的标签：请先在客户端「浏览器」页签新建页面）')
+    return textResult(
+      `共 ${tabs.length} 个标签\n` + tabs.map((t, i) => `${i + 1}. ${t.title}\n   ${t.url}`).join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'browser_navigate',
+  {
+    title: '在内置浏览器里打开网址',
+    description:
+      '让客户端内置浏览器（真实渲染、带用户登录态）导航到一个 http/https 网址，等页面加载完成后返回最终 URL 与标题。' +
+      '需要交互或截图时用 browser_*；只要页面正文且不需要界面时请改用 web_fetch（更轻、不占页签）。',
+    inputSchema: {
+      url: z.string().describe('完整 http/https URL'),
+      tab: z.string().optional().describe('目标标签：URL 片段 / 标题片段；省略则用第一个标签')
+    }
+  },
+  async ({ url, tab }) => {
+    const started = Date.now()
+    let target
+    try {
+      target = assertBrowserUrl(url)
+    } catch (err) {
+      log({ tool: 'browser_navigate', url, decision: 'deny', reason: err.message })
+      return textResult(`导航被拒绝：${err.message}`, true)
+    }
+
+    let r
+    try {
+      r = await navigateBrowser({ url: target.toString(), tab })
+    } catch (err) {
+      log({ tool: 'browser_navigate', url, tab: tab ?? null, decision: 'error', reason: err.message })
+      return textResult(`导航失败：${err.message}`, true)
+    }
+    log({ tool: 'browser_navigate', url: target.toString(), finalUrl: r.url, loaded: r.loaded, ms: Date.now() - started })
+    return textResult(
+      [
+        `URL: ${r.url}`,
+        `TITLE: ${r.title || '(无标题)'}`,
+        `READY: ${r.ready}${r.loaded ? '' : '（等待加载完成超时，页面可能还在请求资源）'}`,
+        `FROM: ${r.from}`,
+        `耗时 ${r.ms}ms`
+      ].join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'browser_text',
+  {
+    title: '读取内置浏览器页面文本',
+    description:
+      '读取内置浏览器里当前页面的可见文本（可指定 CSS 选择器只取某个区域），返回 URL、标题与正文。' +
+      '用于读取「需要 JS 渲染或需要登录态」的页面；纯静态网页用 web_fetch 更省资源。',
+    inputSchema: {
+      tab: z.string().optional().describe('目标标签：URL 片段 / 标题片段；省略则用第一个标签'),
+      selector: z.string().optional().describe('CSS 选择器，只取该元素的文本；省略则取整个 body'),
+      maxChars: z.number().int().min(200).max(20000).optional().describe('最多返回多少字符，默认 4000')
+    }
+  },
+  async ({ tab, selector, maxChars = 4000 }) => {
+    const started = Date.now()
+    let r
+    try {
+      r = await readBrowserText({ tab, selector, maxChars })
+    } catch (err) {
+      log({ tool: 'browser_text', tab: tab ?? null, selector: selector ?? null, decision: 'error', reason: err.message })
+      return textResult(`读取失败：${err.message}`, true)
+    }
+    log({ tool: 'browser_text', url: r.url, chars: r.chars, selector: selector ?? null, ms: Date.now() - started })
+    return textResult(
+      [`URL: ${r.url}`, `TITLE: ${r.title || '(无标题)'}`, `CHARS: ${r.chars}`, '', r.text || '(页面没有可见文本)'].join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'browser_screenshot',
+  {
+    title: '截取内置浏览器页面',
+    description:
+      '把内置浏览器当前页面截成 PNG 存到 logs/browser-shots/，返回文件路径、尺寸与大小（供人工取证/回看）。' +
+      '注意：只有浏览器页签在前台时画面才是最新的，切到别的页签后可能截到旧帧。',
+    inputSchema: {
+      tab: z.string().optional().describe('目标标签：URL 片段 / 标题片段；省略则用第一个标签'),
+      fullPage: z.boolean().optional().describe('true 时按整页高度截取（默认只截可视区）')
+    }
+  },
+  async ({ tab, fullPage = false }) => {
+    const started = Date.now()
+    let r
+    try {
+      r = await screenshotBrowser({ tab, fullPage })
+    } catch (err) {
+      log({ tool: 'browser_screenshot', tab: tab ?? null, decision: 'error', reason: err.message })
+      return textResult(`截图失败：${err.message}`, true)
+    }
+    log({ tool: 'browser_screenshot', url: r.url, file: r.file, bytes: r.bytes, ms: Date.now() - started })
+    return textResult(
+      [
+        `截图已保存（${r.ms}ms）`,
+        `FILE: ${r.file}`,
+        `SIZE: ${r.size ? `${r.size.width}x${r.size.height}` : 'unknown'}  ${r.bytes} 字节`,
+        `URL: ${r.url}`,
+        `TITLE: ${r.title || '(无标题)'}`
+      ].join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'browser_click',
+  {
+    title: '点击内置浏览器页面元素',
+    description:
+      '在内置浏览器页面上按 CSS 选择器点击元素（先滚动进视口，再用 CDP 发真实鼠标事件 mousedown/mouseup），返回点击目标与点击前后的 URL。' +
+      '会改变页面状态（可能提交表单、触发下单/删除），因此必须带 approved=true（需先征得用户同意）。',
+    inputSchema: {
+      selector: z.string().describe('要点击元素的 CSS 选择器，例如 a.more 或 button[type=submit]'),
+      tab: z.string().optional().describe('目标标签：URL 片段 / 标题片段；省略则用第一个标签'),
+      approved: z.boolean().optional().describe('用户是否已批准这次点击；未批准时不执行并返回 NEED_APPROVAL')
+    }
+  },
+  async ({ selector, tab, approved }) => {
+    const started = Date.now()
+    if (approved !== true) {
+      log({ tool: 'browser_click', selector, tab: tab ?? null, decision: 'need_approval' })
+      return textResult(`NEED_APPROVAL: 在页面上点击 "${selector}" 会改变页面状态，需要你确认`, true)
+    }
+
+    let r
+    try {
+      r = await clickBrowser({ tab, selector })
+    } catch (err) {
+      log({ tool: 'browser_click', selector, tab: tab ?? null, decision: 'error', reason: err.message })
+      return textResult(`点击失败：${err.message}`, true)
+    }
+    log({ tool: 'browser_click', selector, target: r.target, mode: r.mode, urlAfter: r.urlAfter, ms: Date.now() - started })
+    return textResult(
+      [
+        `已点击 ${r.target}`,
+        `坐标: (${r.at.x}, ${r.at.y})  方式: ${r.mode}`,
+        `URL 变化: ${r.urlBefore} -> ${r.urlAfter}`,
+        `耗时 ${r.ms}ms`
+      ].join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'browser_type',
+  {
+    title: '在内置浏览器页面输入文本',
+    description:
+      '在内置浏览器页面上按 CSS 选择器聚焦输入框并输入文本（CDP Input.insertText，等同真实键盘输入），可选回车提交。' +
+      '会改变页面状态（可能触发搜索/提交），因此必须带 approved=true（需先征得用户同意）。',
+    inputSchema: {
+      selector: z.string().describe('输入框的 CSS 选择器，例如 input[name=q]'),
+      text: z.string().describe('要输入的文本'),
+      tab: z.string().optional().describe('目标标签：URL 片段 / 标题片段；省略则用第一个标签'),
+      clear: z.boolean().optional().describe('输入前是否清空原内容，默认 true'),
+      submit: z.boolean().optional().describe('输入后是否回车提交，默认 false'),
+      approved: z.boolean().optional().describe('用户是否已批准这次输入；未批准时不执行并返回 NEED_APPROVAL')
+    }
+  },
+  async ({ selector, text, tab, clear = true, submit = false, approved }) => {
+    const started = Date.now()
+    if (approved !== true) {
+      log({ tool: 'browser_type', selector, tab: tab ?? null, submit, decision: 'need_approval' })
+      return textResult(`NEED_APPROVAL: 在页面输入框 "${selector}" 输入内容${submit ? '并回车提交' : ''}，需要你确认`, true)
+    }
+
+    let r
+    try {
+      r = await typeBrowserText({ tab, selector, text, clear, submit })
+    } catch (err) {
+      log({ tool: 'browser_type', selector, tab: tab ?? null, decision: 'error', reason: err.message })
+      return textResult(`输入失败：${err.message}`, true)
+    }
+    log({ tool: 'browser_type', selector, chars: text.length, submit, url: r.url, ms: Date.now() - started })
+    return textResult(
+      [
+        `已输入 ${text.length} 字符到 ${r.target}${submit ? '（已回车提交）' : ''}  方式: ${r.mode}`,
+        `当前值: ${r.value === null ? '(该元素没有 value)' : JSON.stringify(r.value).slice(0, 200)}`,
+        `URL: ${r.url}`,
+        `耗时 ${r.ms}ms`
+      ].join('\n')
+    )
+  }
+)
+
 
 server.registerTool(
   'repo_read',

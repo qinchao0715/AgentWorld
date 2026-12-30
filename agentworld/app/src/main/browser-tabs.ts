@@ -41,6 +41,12 @@ export class BrowserTabs {
   private activeId: string | null = null
   private bounds: Rect = { x: 0, y: 0, width: 0, height: 0 }
   private panelVisible = false
+  /**
+   * Agent 驱动浏览器时的「临时上屏」：面板不在前台时也能拿到真实合成面（截图 / 点击需要）。
+   * 与 panelVisible 分开记，释放时只撤掉自己那层，不动用户当前所在页签的状态。
+   */
+  private agentOverlay = false
+  private overlayBounds: Rect = { x: 0, y: 0, width: 0, height: 0 }
 
   constructor(private readonly win: BrowserWindow) {}
 
@@ -191,6 +197,46 @@ export class BrowserTabs {
     this.applyLayout()
   }
 
+  /** 按 URL/标题片段选中标签；返回命中的 id（没命中就保持当前活动标签） */
+  private activateMatch(needle?: string | null): string | null {
+    if (!needle) return this.activeId
+    const n = needle.toLowerCase()
+    for (const tab of this.tabs.values()) {
+      if (tab.url.toLowerCase().includes(n) || tab.title.toLowerCase().includes(n)) {
+        this.activeId = tab.id
+        return tab.id
+      }
+    }
+    return this.activeId
+  }
+
+  /**
+   * Agent 侧（MCP 的 browser_* 工具）临时把目标标签挂到窗口上：面板不在前台时也能截到真实画面。
+   * 只有「面板在前台且拿到了有效矩形」才算已经可见（返回 overlayed=false）；
+   * 其余情况一律铺满内容区并返回 true，由调用方动作结束后 releaseAgentReveal。
+   */
+  revealForAgent(needle?: string | null): { overlayed: boolean; activeId: string | null } {
+    const id = this.activateMatch(needle)
+    if (this.tabs.size === 0) return { overlayed: false, activeId: id }
+    if (this.panelVisible && this.bounds.width > 0 && this.bounds.height > 0) {
+      this.snapshot()
+      return { overlayed: false, activeId: id }
+    }
+    const { width, height } = this.win.getContentBounds()
+    this.overlayBounds = { x: 0, y: 0, width, height }
+    this.agentOverlay = true
+    this.applyLayout()
+    this.snapshot()
+    return { overlayed: true, activeId: id }
+  }
+
+  /** 撤掉 Agent 的临时上屏（幂等） */
+  releaseAgentReveal(): void {
+    if (!this.agentOverlay) return
+    this.agentOverlay = false
+    this.applyLayout()
+  }
+
   private detach(tab: Tab): void {
     if (!tab.attached) return
     this.win.contentView.removeChildView(tab.view)
@@ -206,8 +252,12 @@ export class BrowserTabs {
 
     if (!active) return
 
-    const { width, height } = this.bounds
-    if (!this.panelVisible || width <= 0 || height <= 0) {
+    // 面板在前台且拿到有效矩形 → 用面板矩形；否则 Agent 临时上屏 → 铺满内容区；都没有就不挂
+    const panelRectOk = this.panelVisible && this.bounds.width > 0 && this.bounds.height > 0
+    const rect = panelRectOk ? this.bounds : this.overlayBounds
+    const visible = panelRectOk || this.agentOverlay
+    const { width, height } = rect
+    if (!visible || width <= 0 || height <= 0) {
       this.detach(active)
       return
     }
@@ -217,8 +267,8 @@ export class BrowserTabs {
       active.attached = true
     }
     active.view.setBounds({
-      x: Math.round(this.bounds.x),
-      y: Math.round(this.bounds.y),
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
       width: Math.round(width),
       height: Math.round(height)
     })
