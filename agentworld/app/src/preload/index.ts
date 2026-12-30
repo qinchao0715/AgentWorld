@@ -22,6 +22,18 @@ const api = {
     ipcRenderer.invoke('aw:tab-bounds', rect),
   tabSetPanelVisible: (visible: boolean): Promise<void> =>
     ipcRenderer.invoke('aw:tab-panel-visible', visible),
+  vmList: (): Promise<unknown> => ipcRenderer.invoke('aw:vm-list'),
+  vmCreate: (opts: { name?: string; memoryMiB?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('aw:vm-create', opts),
+  vmStart: (name: string): Promise<unknown> => ipcRenderer.invoke('aw:vm-start', name),
+  vmStop: (name: string): Promise<unknown> => ipcRenderer.invoke('aw:vm-stop', name),
+  vmSnapshot: (opts: {
+    name: string
+    action: 'create' | 'list' | 'revert' | 'delete'
+    snapshot?: string
+  }): Promise<unknown> => ipcRenderer.invoke('aw:vm-snapshot', opts),
+  vmDestroy: (name: string, purge = false): Promise<unknown> => ipcRenderer.invoke('aw:vm-destroy', name, purge),
+  vmScreenshot: (name: string): Promise<unknown> => ipcRenderer.invoke('aw:vm-screenshot', name),
   onTabEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, payload: unknown): void => cb(payload)
     ipcRenderer.on('aw:tab-event', handler)

@@ -66,6 +66,21 @@ export interface ApprovalRecord extends ApprovalRequest {
   at: number
 }
 
+export interface VmInfo {
+  name: string
+  state: string
+  ip: string
+  managed: boolean
+  main: boolean
+  disk: string
+}
+
+export interface VmReply<T = unknown> {
+  ok: boolean
+  data?: T
+  error?: string
+}
+
 declare global {
   interface AwApi {
     vmConsoleUrl(): Promise<string>
@@ -86,6 +101,23 @@ declare global {
     tabAction(id: string, kind: 'back' | 'forward' | 'reload' | 'stop'): Promise<void>
     tabSetBounds(rect: { x: number; y: number; width: number; height: number }): Promise<void>
     tabSetPanelVisible(visible: boolean): Promise<void>
+    vmList(): Promise<VmReply<VmInfo[]>>
+    vmCreate(opts: { name?: string; memoryMiB?: number }): Promise<
+      VmReply<{ name: string; ip: string; mac: string; vnc: string; disk: string; ms: number }>
+    >
+    vmStart(name: string): Promise<VmReply<{ already: boolean }>>
+    vmStop(name: string): Promise<VmReply<{ already: boolean; mode: string; ms: number }>>
+    vmSnapshot(opts: {
+      name: string
+      action: 'create' | 'list' | 'revert' | 'delete'
+      snapshot?: string
+    }): Promise<VmReply<{ ms: number; out: string }>>
+    vmDestroy(name: string, purge?: boolean): Promise<
+      VmReply<{ ms: number; purge: boolean; archive: string | null; out: string }>
+    >
+    vmScreenshot(name: string): Promise<
+      VmReply<{ file: string; bytes: number; size: { width: number; height: number } | null }>
+    >
     onTabEvent(cb: (payload: TabEvent) => void): () => void
     approvalRespond(requestId: string, approved: boolean, reason?: string): Promise<void>
     onApprovalRequest(cb: (payload: ApprovalRequest) => void): () => void

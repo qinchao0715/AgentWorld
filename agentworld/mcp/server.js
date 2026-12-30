@@ -32,6 +32,22 @@ const MAX_READ_BYTES = 262144
 const MAX_REPO_BYTES = 204800
 const REPO_ROOT = process.env.AW_REPO_ROOT ?? join(HERE, '..', '..')
 
+// ---- 虚拟机（任务克隆）链路 ----
+// 具体动作与身份护栏在 vm-ops.js（与 Electron 虚拟机页签共用同一份实现），
+// 这里只负责「参数校验 + 审批口径 + 结果格式」，不再重复写一遍脚本调用。
+import {
+  MAIN_DOMAIN,
+  VM_NAME_RE,
+  listVms,
+  createVm,
+  startVm,
+  stopVm,
+  snapshotVm,
+  destroyVm,
+  screenshotVm
+} from './vm-ops.js'
+
+
 /**
  * 写后校验：语法坏掉的文件一律拒绝并回滚。
  * - .js/.mjs/.cjs：`node --check`（按 ESM 临时文件校验，避免 import 被当成 CJS 误杀）
@@ -587,6 +603,244 @@ server.registerTool(
     parts.push(`--- stdout ---\n${r.stdout.trimEnd() || '(空)'}`)
     if (r.stderr.trim()) parts.push(`--- stderr ---\n${r.stderr.trimEnd()}`)
     return textResult(parts.join('\n'), r.code !== 0)
+  }
+)
+
+server.registerTool(
+  'vm_list',
+  {
+    title: '列出虚拟机（含任务克隆）',
+    description:
+      '列出 libvirt 里的所有域：名称、状态、IPv4、唯一磁盘、是否为本工具创建的 aw-task-* 克隆。只读。' +
+      `主 guest ${MAIN_DOMAIN} 会标注为「主」，任务 VM 可用于 vm_start/vm_stop/vm_snapshot/vm_destroy。`
+  },
+  async () => {
+    const started = Date.now()
+    let rows
+    try {
+      rows = await listVms()
+    } catch (err) {
+      log({ tool: 'vm_list', decision: 'error', reason: err.message, ms: Date.now() - started })
+      return textResult(err.message, true)
+    }
+    log({ tool: 'vm_list', count: rows.length, ms: Date.now() - started })
+    if (rows.length === 0) return textResult('（没有虚拟机）')
+
+    const lines = rows.map((v) => {
+      const tag = v.main ? '[主]' : v.managed ? '[任务]' : '[外部]'
+      const ops = v.main ? '只读' : v.managed ? '可操作' : '受保护'
+      return `${tag} ${v.name}  ${v.state}  ip=${v.ip || '-'}  ${ops}  disk=${v.disk || '-'}`
+    })
+    return textResult(`共 ${rows.length} 台（${MAIN_DOMAIN} 是主 guest，任何工具都不可操作）\n` + lines.join('\n'))
+  }
+)
+
+server.registerTool(
+  'vm_create',
+  {
+    title: '从模板克隆任务虚拟机',
+    description:
+      '从 golden 模板克隆一台一次性任务 VM（qcow2 overlay 秒级建盘 + 独立 MAC/hostname/machine-id + 静态 IP），' +
+      '等 SSH 与 cloud-init 就绪后返回 IP/MAC/磁盘。自动分配 .101-.199 静态段地址，并发创建不会撞 IP/MAC。' +
+      '不能创建与主 guest 同名的域。用完请 vm_destroy（默认归档）。',
+    inputSchema: {
+      name: z
+        .string()
+        .optional()
+        .describe('域名（小写字母/数字/连字符，≤31 位）；省略则自动生成 aw-<时间戳基36>'),
+      ip: z.string().optional().describe('指定静态 IP（192.168.122.101-199）；省略则自动挑空闲地址'),
+      memoryMiB: z.number().int().min(512).max(16384).optional().describe('内存 MiB，默认 2048')
+    }
+  },
+  async ({ name, ip, memoryMiB = 2048 }) => {
+    const started = Date.now()
+    let vm
+    try {
+      vm = await createVm({ name, ip, memoryMiB })
+    } catch (err) {
+      const denied = /非法名称|拒绝操作|IP 必须/.test(err.message)
+      log({ tool: 'vm_create', name: name ?? null, decision: denied ? 'deny' : 'error', reason: err.message, ms: Date.now() - started })
+      return textResult(`${denied ? '创建被拒绝' : '创建失败'}：${err.message}`, true)
+    }
+    log({ tool: 'vm_create', name: vm.name, ip: vm.ip, mac: vm.mac, ms: Date.now() - started })
+    return textResult(
+      [
+        `创建成功（${vm.ms}ms）`,
+        `NAME: ${vm.name}`,
+        `IP: ${vm.ip}`,
+        `MAC: ${vm.mac}`,
+        `VNC: ${vm.vnc || '-'}`,
+        `DISK: ${vm.disk}`,
+        `SSH: ssh agent@${vm.ip}`
+      ].join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'vm_start',
+  {
+    title: '启动任务虚拟机',
+    description: `启动一台 aw-task-* 任务克隆（virsh start）。不能用它启动主 guest ${MAIN_DOMAIN} 或非本工具创建的域。`,
+    inputSchema: {
+      name: z.string().describe('任务 VM 名称')
+    }
+  },
+  async ({ name }) => {
+    const started = Date.now()
+    let r
+    try {
+      r = await startVm(name)
+    } catch (err) {
+      const denied = /非法名称|拒绝操作|不属于/.test(err.message)
+      log({ tool: 'vm_start', name, decision: denied ? 'deny' : 'error', reason: err.message })
+      return textResult(`${denied ? '启动被拒绝' : '启动失败'}：${err.message}`, true)
+    }
+    log({ tool: 'vm_start', name, already: r.already, ms: Date.now() - started })
+    return textResult(r.already ? `${name} 已在运行` : `${name} 已启动（IP 可能需数秒才可 SSH，可用 vm_list 查看）`)
+  }
+)
+
+server.registerTool(
+  'vm_stop',
+  {
+    title: '优雅关闭任务虚拟机',
+    description:
+      '优雅关闭一台 aw-task-* 任务克隆：有 guest agent 时让 guest 自己 poweroff（会落盘），否则走 ACPI；' +
+      '等待关机完成，超时则报错但不强杀（需要强杀请用 vm_destroy）。不操作主 guest。',
+    inputSchema: {
+      name: z.string().describe('任务 VM 名称'),
+      timeoutSec: z.number().int().min(10).max(600).optional().describe('等待关机秒数，默认 60')
+    }
+  },
+  async ({ name, timeoutSec = 60 }) => {
+    const started = Date.now()
+    let r
+    try {
+      r = await stopVm(name, timeoutSec)
+    } catch (err) {
+      const denied = /非法名称|拒绝操作|不属于/.test(err.message)
+      log({ tool: 'vm_stop', name, decision: denied ? 'deny' : 'error', reason: err.message })
+      return textResult(`${denied ? '关闭被拒绝' : '关闭失败'}：${err.message}`, true)
+    }
+    log({ tool: 'vm_stop', name, mode: r.mode, already: r.already, ms: Date.now() - started })
+    return textResult(r.already ? `${name} 已是关机状态` : `${name} 已关闭（${r.mode}，${r.ms}ms）`)
+  }
+)
+
+server.registerTool(
+  'vm_snapshot',
+  {
+    title: '任务虚拟机快照（创建/列表/回滚/删除）',
+    description:
+      '对 aw-task-* 任务克隆做 libvirt 快照：create（磁盘外部快照，新增一层 overlay）/ list / revert / delete。' +
+      'revert 会先自动建 pre-revert-* 安全快照（可反悔），离线回滚并等 SSH 恢复。不操作主 guest。',
+    inputSchema: {
+      name: z.string().describe('任务 VM 名称'),
+      action: z.enum(['create', 'list', 'revert', 'delete']).describe('快照动作'),
+      snapshot: z.string().optional().describe('快照名；create 省略则用时间戳名，revert/delete 必填'),
+      backup: z.boolean().optional().describe('revert 前是否先建 pre-revert-* 安全快照，默认 true')
+    }
+  },
+  async ({ name, action, snapshot, backup = true }) => {
+    const started = Date.now()
+    let r
+    try {
+      r = await snapshotVm({ name, action, snapshot, backup })
+    } catch (err) {
+      const denied = /非法名称|拒绝操作|需要快照名/.test(err.message)
+      log({ tool: 'vm_snapshot', name, action, decision: denied ? 'deny' : 'error', reason: err.message })
+      return textResult(`${denied ? '快照被拒绝' : `快照 ${action} 失败`}：${err.message}`, true)
+    }
+    log({ tool: 'vm_snapshot', name, action, snapshot: snapshot ?? null, ms: Date.now() - started })
+    return textResult(`快照 ${action} 完成（${name}，${r.ms}ms）\n${r.out}`)
+  }
+)
+
+server.registerTool(
+  'vm_destroy',
+  {
+    title: '销毁任务虚拟机（默认归档）',
+    description:
+      '销毁一台 aw-task-* 任务克隆：身份护栏 → 优雅关机（超时才降级断电）→ undefine → 覆盖盘与种子 ISO 移到 archive/<名称>-<时间戳>/。' +
+      '默认只归档不删除（可人工回捞），purge=true 才永久删除。这是破坏性操作，必须带 approved=true（需先征得用户同意）。' +
+      `绝对不能销毁主 guest ${MAIN_DOMAIN}。`,
+    inputSchema: {
+      name: z.string().describe('任务 VM 名称'),
+      purge: z.boolean().optional().describe('true 时永久删除覆盖盘与种子（不可恢复），默认 false 仅归档'),
+      approved: z.boolean().optional().describe('用户是否已批准销毁；未批准时不执行并返回 NEED_APPROVAL')
+    }
+  },
+  async ({ name, purge = false, approved }) => {
+    const started = Date.now()
+
+    // 三级策略：主 guest / 非法名 → deny；其余销毁动作 → need_approval
+    if (name === MAIN_DOMAIN) {
+      log({ tool: 'vm_destroy', name, decision: 'deny', reason: '主 guest 不可销毁' })
+      return textResult(`销毁被拒绝：${MAIN_DOMAIN} 是主 guest，任何情况下都不可销毁`, true)
+    }
+    if (!VM_NAME_RE.test(String(name))) {
+      log({ tool: 'vm_destroy', name, decision: 'deny', reason: '非法名称' })
+      return textResult(`销毁被拒绝：非法名称 "${name}"`, true)
+    }
+    if (approved !== true) {
+      log({ tool: 'vm_destroy', name, purge, decision: 'need_approval' })
+      return textResult(
+        `NEED_APPROVAL: 销毁 ${name}${purge ? '（--purge 永久删除覆盖盘与种子 ISO）' : '（默认把覆盖盘与种子归档，可回捞）'}，需要你确认`,
+        true
+      )
+    }
+
+    let r
+    try {
+      r = await destroyVm(name, purge)
+    } catch (err) {
+      const denied = /非法名称|拒绝操作|不属于/.test(err.message)
+      log({ tool: 'vm_destroy', name, purge, decision: denied ? 'deny' : 'error', reason: err.message })
+      return textResult(`${denied ? '销毁被拒绝' : '销毁失败'}：${err.message}`, true)
+    }
+
+    log({ tool: 'vm_destroy', name, purge, decision: 'allow', archive: r.archive, ms: Date.now() - started })
+    return textResult(
+      [
+        `已销毁 ${name}（${r.ms}ms）`,
+        purge ? '模式：--purge（覆盖盘/快照层/种子 ISO 已永久删除）' : `模式：归档${r.archive ? ` → ${r.archive}` : ''}`,
+        '',
+        r.out
+      ].join('\n')
+    )
+  }
+)
+
+server.registerTool(
+  'vm_screenshot',
+  {
+    title: '截取任务虚拟机屏幕',
+    description:
+      '截取一台 aw-task-* 任务克隆的当前画面（virsh screenshot），保存为 PNG 并返回路径、尺寸与大小。' +
+      '主 guest 请用虚拟机页签的 VNC 查看；本工具只对任务克隆开放。',
+    inputSchema: {
+      name: z.string().describe('任务 VM 名称')
+    }
+  },
+  async ({ name }) => {
+    const started = Date.now()
+    let shot
+    try {
+      shot = await screenshotVm(name)
+    } catch (err) {
+      const denied = /非法名称|拒绝操作|不属于/.test(err.message)
+      log({ tool: 'vm_screenshot', name, decision: denied ? 'deny' : 'error', reason: err.message })
+      return textResult(`${denied ? '截图被拒绝' : '截图失败'}：${err.message}`, true)
+    }
+    log({ tool: 'vm_screenshot', name, file: shot.file, bytes: shot.bytes, ms: Date.now() - started })
+    return textResult(
+      [
+        `截图已保存（${Date.now() - started}ms）`,
+        `FILE: ${shot.file}`,
+        `SIZE: ${shot.size ? `${shot.size.width}x${shot.size.height}` : 'unknown'}  ${shot.bytes} 字节`
+      ].join('\n')
+    )
   }
 )
 

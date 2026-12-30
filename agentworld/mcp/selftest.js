@@ -1,6 +1,7 @@
 // MCP Server 自测：以真实 stdio 客户端身份连接 server.js，逐个调用工具并打印结果。
 // 用法：node selftest.js
-import { rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,12 +18,15 @@ const transport = new StdioClientTransport({
 
 const client = new Client({ name: 'agentworld-selftest', version: '0.1.0' })
 
-function show(label, res) {
-  const text = (res.content ?? [])
+function textOf(res) {
+  return (res.content ?? [])
     .filter((c) => c.type === 'text')
     .map((c) => c.text)
     .join('\n')
-  console.log(`\n=== ${label} ===${res.isError ? ' [isError]' : ''}\n${text}`)
+}
+
+function show(label, res) {
+  console.log(`\n=== ${label} ===${res.isError ? ' [isError]' : ''}\n${textOf(res)}`)
 }
 
 await client.connect(transport)
@@ -131,6 +135,64 @@ show('shell_exec: 绝对禁止（带批准也不行）', await client.callTool({
   name: 'shell_exec',
   arguments: { command: 'mkfs.ext4 /dev/sda1', approved: true }
 }))
+
+/** 长任务（克隆/快照/销毁）走单独的超时，避免客户端 60s 默认值误判 */
+const call = (name, args, opts = { timeout: 600000 }) =>
+  client.callTool({ name, arguments: args }, undefined, opts)
+
+// ---- 虚拟机工具（M05）：创建 → 列表 → 截图 → 关机/开机 → 快照 → 销毁（归档） ----
+const vmName = `aw-st-${Date.now().toString(36)}`
+show('vm_list: 基线', await call('vm_list', {}))
+
+const tCreate = Date.now()
+const created = await call('vm_create', { name: vmName, memoryMiB: 2048 })
+show(`vm_create: ${vmName}`, created)
+const createdText = textOf(created)
+const vmIp = (createdText.match(/^IP: (\S+)$/m) ?? [])[1]
+const vmMac = (createdText.match(/^MAC: (\S+)$/m) ?? [])[1]
+console.log(`create 耗时 ${Date.now() - tCreate}ms ip=${vmIp ?? '?'} mac=${vmMac ?? '?'}`)
+
+show('vm_list: 能看到新克隆', await call('vm_list', {}))
+
+const shot = await call('vm_screenshot', { name: vmName })
+show(`vm_screenshot: ${vmName}`, shot)
+const shotFile = (textOf(shot).match(/^FILE: (.+)$/m) ?? [])[1]
+console.log(`截图文件存在=${shotFile ? existsSync(shotFile.trim()) : false} ${shotFile ?? ''}`)
+
+show('vm_stop', await call('vm_stop', { name: vmName, timeoutSec: 90 }))
+show('vm_start', await call('vm_start', { name: vmName }))
+
+const snap = `snap-${Date.now().toString(36)}`
+show('vm_snapshot: create', await call('vm_snapshot', { name: vmName, action: 'create', snapshot: snap }))
+show('vm_snapshot: list', await call('vm_snapshot', { name: vmName, action: 'list' }))
+
+// 销毁：未批准必须拒绝；批准后默认归档
+show('vm_destroy: 未批准应拒绝', await call('vm_destroy', { name: vmName }))
+show('vm_destroy: 批准后归档', await call('vm_destroy', { name: vmName, approved: true }))
+show('vm_list: 销毁后已消失', await call('vm_list', {}))
+
+const archiveCheck = spawnSync(
+  'wsl.exe',
+  ['-d', process.env.AW_WSL_DISTRO ?? 'Ubuntu', '--', 'bash', '-lc',
+    `ls -d /var/lib/libvirt/images/agentworld/archive/${vmName}-* 2>/dev/null | tail -1; ` +
+    `ls /var/lib/libvirt/images/agentworld/aw-task-${vmName}.qcow2 2>&1 | tail -1`],
+  { encoding: 'utf8' }
+)
+console.log(`归档目录与覆盖盘检查:\n${(archiveCheck.stdout ?? '').trim()}`)
+
+show('vm_destroy: 主 guest 必须被拒', await call('vm_destroy', { name: 'agentworld-guest', approved: true }))
+show('vm_start: 主 guest 必须被拒', await call('vm_start', { name: 'agentworld-guest' }))
+show('vm_screenshot: 主 guest 必须被拒', await call('vm_screenshot', { name: 'agentworld-guest' }))
+
+// 并发创建：IP/MAC 不许撞
+const ts = Date.now().toString(36)
+const pair = [`aw-cc-${ts}-a`, `aw-cc-${ts}-b`]
+const both = await Promise.all(pair.map((n) => call('vm_create', { name: n, memoryMiB: 1024 })))
+both.forEach((r, i) => show(`vm_create 并发 #${i + 1}: ${pair[i]}`, r))
+const ips = both.map((r) => (textOf(r).match(/^IP: (\S+)$/m) ?? [])[1])
+const macs = both.map((r) => (textOf(r).match(/^MAC: (\S+)$/m) ?? [])[1])
+console.log(`并发 IP=${ips.join(' / ')} MAC=${macs.join(' / ')} 撞车=${ips[0] === ips[1] || macs[0] === macs[1]}`)
+for (const n of pair) show(`vm_destroy: ${n}`, await call('vm_destroy', { name: n, approved: true }))
 
 await client.close()
 console.log('\nselftest done')

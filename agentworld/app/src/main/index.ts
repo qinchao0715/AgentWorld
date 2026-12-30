@@ -162,6 +162,44 @@ function stopAgent(): void {
   busy = false
 }
 
+// 任务 VM 动作交给独立 CLI 进程执行：它 import 的 mcp/vm-ops.js 与 MCP 的 vm_* 工具是同一份实现，
+// 主进程只做参数检查与转发，不自己拼 libvirt 命令（护栏不存在第二份）。
+const VM_CLI = resolve(__dirname, '../../../mcp/vm-cli.js')
+
+function runVmCli(
+  action: string,
+  payload: Record<string, unknown> = {}
+): Promise<{ ok: boolean; data?: unknown; error?: string }> {
+  return new Promise((done) => {
+    const proc = spawn(NODE_BIN, [VM_CLI, JSON.stringify({ action, ...payload })], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    let stdout = ''
+    let stderr = ''
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    proc.on('error', (err) => done({ ok: false, error: `虚拟机操作进程启动失败：${err.message}` }))
+    proc.on('close', (code) => {
+      const line = stdout
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .pop()
+      try {
+        done(JSON.parse(line ?? '') as { ok: boolean; data?: unknown; error?: string })
+      } catch {
+        log.warn('vm-cli 输出无法解析:', line?.slice(0, 200) ?? '', stderr.slice(0, 200))
+        done({ ok: false, error: (stderr || stdout).trim().slice(-400) || `虚拟机操作失败（退出码 ${code}）` })
+      }
+    })
+  })
+}
+
 app.whenReady().then(() => {
   log.initialize()
   log.info('agentworld 启动')
@@ -227,6 +265,36 @@ app.whenReady().then(() => {
   ipcMain.handle('aw:tab-panel-visible', (_e, visible: unknown) => {
     if (typeof visible === 'boolean') browserTabs?.setPanelVisible(visible)
   })
+
+  // M05：任务虚拟机生命周期（与 MCP 的 vm_* 工具共用 mcp/vm-ops.js 的校验与脚本护栏）
+  ipcMain.handle('aw:vm-list', () => runVmCli('list'))
+  ipcMain.handle('aw:vm-create', (_e, opts: unknown) => {
+    const o = (opts ?? {}) as Record<string, unknown>
+    const payload: Record<string, unknown> = {}
+    if (typeof o.name === 'string' && o.name.trim()) payload.name = o.name.trim()
+    if (typeof o.memoryMiB === 'number' && Number.isFinite(o.memoryMiB)) payload.memoryMiB = o.memoryMiB
+    return runVmCli('create', payload)
+  })
+  ipcMain.handle('aw:vm-start', (_e, name: unknown) =>
+    typeof name === 'string' ? runVmCli('start', { name }) : { ok: false, error: '参数类型错误' }
+  )
+  ipcMain.handle('aw:vm-stop', (_e, name: unknown) =>
+    typeof name === 'string' ? runVmCli('stop', { name }) : { ok: false, error: '参数类型错误' }
+  )
+  ipcMain.handle('aw:vm-snapshot', (_e, opts: unknown) => {
+    const o = (opts ?? {}) as Record<string, unknown>
+    if (typeof o.name !== 'string' || typeof o.action !== 'string') return { ok: false, error: '参数类型错误' }
+    const payload: Record<string, unknown> = { name: o.name, action: o.action }
+    if (typeof o.snapshot === 'string' && o.snapshot) payload.snapshot = o.snapshot
+    return runVmCli('snapshot', payload)
+  })
+  // 页签上的销毁默认只归档（purge 需显式传 true），二次确认在渲染层完成
+  ipcMain.handle('aw:vm-destroy', (_e, name: unknown, purge: unknown) =>
+    typeof name === 'string' ? runVmCli('destroy', { name, purge: purge === true }) : { ok: false, error: '参数类型错误' }
+  )
+  ipcMain.handle('aw:vm-screenshot', (_e, name: unknown) =>
+    typeof name === 'string' ? runVmCli('screenshot', { name }) : { ok: false, error: '参数类型错误' }
+  )
 
   // 审批结果：写回内核 stdin，由内核决定是否带 approved=true 重试
   ipcMain.handle('aw:approval-respond', (_e, requestId: unknown, approved: unknown, reason: unknown) => {
